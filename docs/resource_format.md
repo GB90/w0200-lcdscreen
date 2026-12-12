@@ -1,0 +1,44 @@
+# 资源包格式 (res.bin)
+
+存放在 SPI Flash `0x00C00000` 起，最大 `0x003FF000` (约 4 MB)；配置在 `0x00FFF000`。
+由 `tools\pack.py` 从 JSON 工程生成，通过 `dwscreen.py upgrade` 下载。
+
+## 布局
+
+- 偏移 0 ~ 0x0FFF: 头 (52 字节有效，其余 0xFF)，升级时最后写。
+- 偏移 0x1000 起: 数据 (图片、字体、各表)，CRC32 覆盖 0x1000 到 total。
+
+头 (小端)：`magic "LRES"`, format u16 = 1, version u16, total u32, body_crc32 u32,
+n_pages u16, n_ctrl u16, n_images u16, n_fonts u16, off_pages, off_ctrl, off_images, off_fonts (u32 ×4),
+default_page u16, flags u16, reserved u32 ×2。
+
+| 表 | 每项 | 内容 |
+|---|---|---|
+| 页面 | 8 B | bg u16 (图片序号, 0xFFFF 无), first_ctrl u16, n u16, flags u16 |
+| 图片 | 12 B | off u32, w u16, h u16, fmt u8 (0 原始 RGB565, 1 行程编码), pad×3 |
+| 控件 | 32 B | type u8, flags u8, vp u16, x y w h u16, p[10] u16 |
+| 字体 | 8 B | off u32, nglyph u16, height u8, pad |
+
+字体: 先是 u16 升序编码表 (ASCII 用 Unicode，汉字用 GBK 双字节)，之后每字一个 1 bpp 点阵，
+宽高均为字号，每行按字节补齐。ASCII 取左半宽。
+
+行程编码图片: 开头 u32 行偏移 ×h (相对图片起点)，每行若干标记：
+`0x80|(n-1)` + 2 字节像素 = 重复 n 个；`n-1` (<0x80) + n 个像素 = 原样。
+
+## JSON 工程
+
+见 `demo\demo.json`。要点：
+
+- `fonts`: `name`, `file` (ttf 路径), `size`。`gb2312: true` 加入 GB2312 一级汉字 (3755 个)。
+- `images`: 名称 → 文件路径，或路径列表 (动画帧 / 图标组)。
+- `pages`: `bg` 为图片名，`controls` 为控件数组。控件公共字段 `type`, `vp`, `x`, `y`, `w`, `h`：
+  - `text`: `font`, `color`, `bg` (`transparent` 还原页面背景), `align`, `maxlen`
+  - `number`: 同上，加 `int_digits`, `decimals`, `dtype`, `zero_pad`
+  - `icon`: `images`；`anim`: `images`, `interval` (ms), `autorun`
+  - `bar`: `min`, `max`, `color`, `track`, `border`, `dir` (`up` 自下而上)
+  - `rect`, `image`
+
+## 字体授权
+
+演示用文泉驿微米黑 (开源，随产品分发时按其许可证要求附带说明)。
+Windows 自带字体不得随产品分发。

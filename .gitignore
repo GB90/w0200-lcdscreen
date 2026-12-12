@@ -1,0 +1,8 @@
+firmware/out/
+firmware/font8x16.h
+demo/img/
+demo/demo.json
+demo/demo_meta.json
+demo/*.res.bin
+__pycache__/
+*.pyc
