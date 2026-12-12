@@ -49,7 +49,8 @@ class SerialTransport:
         self.ser.write(data)
 
     def read(self):
-        return self.ser.read(512)
+        # 有多少读多少; 固定读 512 字节会让每条应答都等满 timeout
+        return self.ser.read(self.ser.in_waiting or 1)
 
     def set_baud(self, baud):
         self.ser.baudrate = baud

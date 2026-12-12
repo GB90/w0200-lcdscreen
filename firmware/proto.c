@@ -22,6 +22,7 @@
 
 volatile uint8_t  g_rx[RX_SIZE];
 volatile uint32_t g_rx_head, g_rx_tail;
+volatile uint32_t g_rx_overflow;                /* 缓冲区满而丢弃的字节数 */
 uint8_t           g_txlog[1024];                /* 调试用: 最近发出的字节 */
 volatile uint32_t g_txlog_n;
 
@@ -95,8 +96,12 @@ void USART3_IRQHandler(void)
     if (sts & (1u << 5)) {
         uint32_t h = g_rx_head;
 
-        g_rx[h & (RX_SIZE - 1)] = b;
-        g_rx_head = h + 1;
+        if (h - g_rx_tail >= RX_SIZE) {     /* 满了就丢新字节, 不覆盖未处理的数据 */
+            g_rx_overflow++;
+        } else {
+            g_rx[h & (RX_SIZE - 1)] = b;
+            g_rx_head = h + 1;
+        }
     }
 }
 
@@ -177,6 +182,7 @@ static uint16_t sys_word(uint16_t a)
     case 0x0E16: return g_n_pages;
     case 0x0E17: return g_self.res_err;
     case 0x0E18: return g_ms / 1000;
+    case 0x0E19: return g_rx_overflow > 0xFFFF ? 0xFFFF : g_rx_overflow;
     }
     return 0;
 }

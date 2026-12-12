@@ -56,14 +56,46 @@ def gradient_bg(path):
     Image.fromarray(a, "RGB").save(path)
 
 
+def label(text, x, y, w, h, font, align="left", color="#FFFFFF"):
+    return {"type": "label", "text": text, "x": x, "y": y, "w": w, "h": h, "font": font,
+            "align": align, "color": color}
+
+
+def widgets_page():
+    """控件演示页: 指示灯 0x1100~02, 开关 0x1103~04, 圆弧 0x1105~06, 滚动文字 0x1110"""
+    c = [label("控件演示", 0, 6, 320, 28, "f24", align="center")]
+    for i, (name, on) in enumerate((("通信", "#20E040"), ("运行", "#30A0FF"), ("报警", "#FF3030"))):
+        x = 24 + i * 100
+        c.append({"type": "led", "vp": hex(0x1100 + i), "x": x, "y": 46, "size": 20, "color": on})
+        c.append(label(name, x + 28, 48, 40, 16, "f16"))
+    for i, name in enumerate(("自动模式", "加热开关")):
+        x = 24 + i * 156
+        c.append({"type": "switch", "vp": hex(0x1103 + i), "x": x, "y": 80, "w": 48, "h": 24})
+        c.append(label(name, x + 56, 84, 72, 16, "f16"))
+    for i, (name, col) in enumerate((("湿度", "#20C0F0"), ("负载", "#F0A000"))):
+        x = 44 + i * 144
+        vp = hex(0x1105 + i)
+        c.append({"type": "arc", "vp": vp, "x": x, "y": 114, "size": 88, "thickness": 10, "color": col})
+        c.append({"type": "number", "vp": vp, "x": x + 20, "y": 146, "w": 48, "h": 24, "font": "f24",
+                  "align": "center", "color": "#FFFF00", "int_digits": 3})
+        c.append(label(name, x + 24, 184, 40, 16, "f16", align="center", color="#C0E0FF"))
+    c.append({"type": "scroll", "vp": "0x1110", "x": 0, "y": 212, "w": 320, "h": 24, "font": "f24",
+              "color": "#FFFFFF", "bg": "#102040", "maxlen": 96, "speed": 2, "interval": 30})
+    return {"name": "widgets", "bg": "status_bg", "controls": c}
+
+
 def main():
     os.makedirs(IMG, exist_ok=True)
     items = {it["file"]: it for it in parse_script()}
     images = {}
 
-    # 开机 Logo
-    logo = items[31]
-    images["boot"] = save_frames("boot", 31, logo["w"], logo["h"], logo["n"])
+    # 开机页: GB90 logo, 缩到屏宽后居中, 上下用 logo 的底色补齐
+    logo = Image.open(os.path.join(HERE, "gb90-logo.png")).convert("RGB")
+    canvas = Image.new("RGB", (320, 240), logo.getpixel((0, 0)))
+    logo = logo.resize((320, round(logo.height * 320 / logo.width)), Image.LANCZOS)
+    canvas.paste(logo, (0, (240 - logo.height) // 2))
+    canvas.save(os.path.join(IMG, "boot_logo.png"))
+    images["boot_logo"] = "img/boot_logo.png"
 
     # 状态页背景和电池图标
     gradient_bg(os.path.join(IMG, "status_bg.png"))
@@ -71,6 +103,8 @@ def main():
     for k, no in (("bat1", 3), ("bat2", 4), ("bat3", 5)):
         it = items[no]
         images[k] = save_frames(k, no, it["w"], it["h"], 1)
+        small = os.path.join(HERE, images[k][0])     # 原图 160x100, 放在状态页右下角要缩小
+        Image.open(small).resize((96, 60), Image.LANCZOS).save(small)
     images["bat"] = [images["bat1"][0], images["bat2"][0], images["bat3"][0]]
     for k in ("bat1", "bat2", "bat3"):
         del images[k]
@@ -83,39 +117,34 @@ def main():
 
     pages = []
     pages.append({
-        "name": "boot",
+        "name": "boot", "bg": "boot_logo",
         "controls": [
-            {"type": "anim", "vp": "0x1F00", "x": 85, "y": 60, "images": "boot", "interval": 100},
-            {"type": "text", "x": 0, "y": 170, "w": 320, "h": 32, "font": "f32", "align": "center",
-             "vp": "0x1020", "color": "#FFFFFF", "bg": "#000000", "maxlen": 20},
-            {"type": "text", "x": 0, "y": 210, "w": 320, "h": 24, "font": "f16", "align": "center",
-             "vp": "0x1030", "color": "#808080", "bg": "#000000", "maxlen": 40},
+            {"type": "text", "x": 0, "y": 214, "w": 320, "h": 16, "font": "f16", "align": "center",
+             "vp": "0x1030", "color": "#808080", "bg": "transparent", "maxlen": 40},
         ]})
     pages.append({
         "name": "status", "bg": "status_bg",
         "controls": [
-            {"type": "text", "x": 0, "y": 8, "w": 320, "h": 32, "font": "f32", "align": "center",
-             "vp": "0x1040", "color": "#FFFFFF", "maxlen": 20},
-            {"type": "text", "x": 12, "y": 58, "w": 64, "h": 24, "font": "f24", "vp": "0x1050",
-             "color": "#C0E0FF", "maxlen": 8},
+            label("水箱状态", 0, 8, 320, 32, "f32", align="center"),
+            label("水位", 12, 58, 64, 24, "f24", color="#C0E0FF"),
             {"type": "bar", "x": 80, "y": 60, "w": 150, "h": 22, "vp": "0x1000", "min": 0, "max": 100,
              "color": "#20C040", "track": "#102030", "border": "#FFFFFF"},
             {"type": "number", "x": 238, "y": 58, "w": 70, "h": 24, "font": "f24", "vp": "0x1000",
              "align": "right", "color": "#FFFF00", "int_digits": 3},
-            {"type": "text", "x": 12, "y": 98, "w": 64, "h": 24, "font": "f24", "vp": "0x1054",
-             "color": "#C0E0FF", "maxlen": 8},
+            label("电量", 12, 98, 64, 24, "f24", color="#C0E0FF"),
             {"type": "bar", "x": 80, "y": 100, "w": 150, "h": 22, "vp": "0x1001", "min": 0, "max": 100,
              "color": "#F0A000", "track": "#102030", "border": "#FFFFFF"},
             {"type": "number", "x": 238, "y": 98, "w": 70, "h": 24, "font": "f24", "vp": "0x1001",
              "align": "right", "color": "#FFFF00", "int_digits": 3},
-            {"type": "text", "x": 12, "y": 138, "w": 64, "h": 24, "font": "f24", "vp": "0x1058",
-             "color": "#C0E0FF", "maxlen": 8},
+            label("温度", 12, 138, 64, 24, "f24", color="#C0E0FF"),
             {"type": "number", "x": 80, "y": 138, "w": 120, "h": 24, "font": "f24", "vp": "0x1002",
              "align": "left", "color": "#FFFFFF", "int_digits": 3, "decimals": 1, "dtype": "int16"},
-            {"type": "icon", "x": 210, "y": 128, "vp": "0x1003", "images": "bat"},
+            {"type": "icon", "x": 212, "y": 128, "vp": "0x1003", "images": "bat"},
             {"type": "text", "x": 12, "y": 200, "w": 296, "h": 24, "font": "f24", "vp": "0x1010",
-             "align": "center", "color": "#FFFFFF", "bg": "#000000", "maxlen": 24},
+             "align": "center", "color": "#FFFFFF", "bg": "transparent", "maxlen": 24},
         ]})
+
+    pages.append(widgets_page())
 
     # 故障页: 每个原有故障动画一页
     err_pages = {}

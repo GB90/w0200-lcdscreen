@@ -176,7 +176,20 @@ def collect_text(proj):
     for p in proj["pages"]:
         for c in p.get("controls", []):
             s.update(c.get("sample", ""))
+            s.update(c.get("text", ""))
     return s
+
+
+def check_bounds(pk, page, c, rec):
+    """控件 (含图标/动画的每一帧) 不能超出屏幕, 否则屏上会显示错乱"""
+    x, y, w, h = rec[3:7]
+    if c["type"] in ("icon", "anim"):
+        first, count = pk.img(c["images"])
+        w = max(pk.images[first + i][1] for i in range(count))
+        h = max(pk.images[first + i][2] for i in range(count))
+    if x + w > 320 or y + h > 240:
+        raise SystemExit("页面 %s 的 %s 控件超出屏幕: x=%d y=%d w=%d h=%d" % (
+            page.get("name", "?"), c["type"], x, y, w, h))
 
 
 def build(proj, base_dir):
@@ -196,6 +209,7 @@ def build(proj, base_dir):
         first = len(ctrls)
         for c in page.get("controls", []):
             ctrls.append(make_ctrl(pk, c))
+            check_bounds(pk, page, c, ctrls[-1])
         pages.append((bg, first, len(ctrls) - first, 0))
 
     ctrl_blob = b"".join(struct.pack("<BBH4H10H", *c) for c in ctrls)
@@ -268,6 +282,35 @@ def make_ctrl(pk, c):
         w, h = pk.images[first][1:3]
     elif t == "rect":
         code = 6
+    elif t == "label":                      # 静态文本: 字符串存进资源包, p5/p6 是它的偏移
+        code = 8
+        data = c["text"].encode("gbk")
+        if len(data) > 128:
+            raise SystemExit("静态文本超过 128 字节: %s" % c["text"])
+        off = pk.add_blob(data)
+        p[0], p[1], p[2], p[3] = font(), color(c.get("color", "#FFFFFF")), color(c.get("bg", "transparent")), align
+        p[4], p[5], p[6] = len(data), off & 0xFFFF, off >> 16
+        vp = 0
+    elif t == "led":
+        code = 9
+        w = h = num(c.get("size", 20))
+        p[0], p[1] = color(c.get("color", "#20E040")), color(c.get("off", "#404850"))
+        p[2] = color(c.get("border", "#C0C8D0"))
+    elif t == "switch":
+        code = 10
+        w, h = w or 48, h or 24
+        p[0], p[1] = color(c.get("color", "#2090F0")), color(c.get("off", "#606870"))
+        p[2] = color(c.get("knob", "#FFFFFF"))
+    elif t == "arc":
+        code = 11
+        h = w = w or num(c.get("size", 80))
+        p[0], p[1] = c.get("min", 0) & 0xFFFF, c.get("max", 100) & 0xFFFF
+        p[2], p[3] = color(c.get("color", "#20C0F0")), color(c.get("track", "#203048"))
+        p[4], p[5], p[6] = c.get("thickness", 10), c.get("start", 225) % 360, c.get("sweep", 270)
+    elif t == "scroll":
+        code = 12
+        p[0], p[1], p[2] = font(), color(c.get("color", "#FFFFFF")), color(c.get("bg", "transparent"))
+        p[4], p[5], p[6] = c.get("maxlen", 64), c.get("speed", 2), c.get("interval", 40)
     elif t == "image":
         code = 7
         first, _ = pk.img(c["image"])

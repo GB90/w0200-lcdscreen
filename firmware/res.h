@@ -54,6 +54,11 @@ typedef struct {
 #define CT_ANIM         5
 #define CT_RECT         6
 #define CT_IMAGE        7
+#define CT_LABEL        8       /* 静态文本, 字符串在资源包里 */
+#define CT_LED          9       /* 指示灯: 0 灭 1 亮 2 闪 */
+#define CT_SWITCH       10      /* 开关状态: 0 关 非0 开 */
+#define CT_ARC          11      /* 圆弧进度 */
+#define CT_SCROLL       12      /* 横向滚动文字 */
 
 /* 加载结果 */
 #define RES_OK          0

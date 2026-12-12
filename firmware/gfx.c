@@ -43,6 +43,8 @@ void gfx_image(const img_t *im, int x, int y)
 {
     int w = im->w, h = im->h;
 
+    if (x < 0 || y < 0 || x + w > LCD_W || y + h > LCD_H)
+        return;                             /* 超出屏幕的图片不画, 否则会写乱 */
     lcd_window(x, y, w, h);
     lcd_begin_pixels();
     if (im->fmt == IMG_RAW) {
@@ -218,7 +220,7 @@ void gfx_text_draw(int font, const uint8_t *s, int n, uint16_t *dst, int bw, int
 
         s += used;
         n -= used;
-        if (idx >= 0) {
+        if (idx >= 0 && x0 + cw > 0 && x0 < bw) {
             int r, c;
 
             flash_read(g_fonts[font].off + g_fonts[font].nglyph * 2u + idx * gbytes, g, gbytes);

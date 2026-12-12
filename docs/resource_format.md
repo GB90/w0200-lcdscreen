@@ -37,6 +37,15 @@ default_page u16, flags u16, reserved u32 ×2。
   - `icon`: `images`；`anim`: `images`, `interval` (ms), `autorun`
   - `bar`: `min`, `max`, `color`, `track`, `border`, `dir` (`up` 自下而上)
   - `rect`, `image`
+  - `label`: `text` (静态文字, GBK 编码后不超过 128 字节), `font`, `color`, `bg`, `align`
+  - `led`: `size` (直径), `color`, `off`, `border`
+  - `switch`: `w`, `h` (默认 48x24), `color`, `off`, `knob`
+  - `arc`: `size`, `thickness`, `min`, `max`, `color`, `track`, `start` (12 点为 0, 顺时针), `sweep`
+  - `scroll`: `font`, `color`, `bg`, `maxlen`, `speed` (每步像素), `interval` (ms)
+
+控件类型号: 1 文本, 2 数字, 3 图标, 4 进度条, 5 动画, 6 矩形, 7 图片, 8 静态文本, 9 指示灯, 10 开关,
+11 圆弧, 12 滚动文字。8 号的 p5/p6 是字符串在资源区内的偏移 (低/高 16 位), p4 是字节数。
+每页最多 64 个控件。新类型需要固件与资源包一起更新。
 
 ## 字体授权
 
