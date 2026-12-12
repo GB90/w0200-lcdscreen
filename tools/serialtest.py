@@ -51,18 +51,18 @@ def main():
     t = SerialTransport(port, 115200)
     s = Screen(t)
     try:
-        check("连接 115200", s.version() == 0x0100)
+        check("连接 115200", s.version() >> 8 == 1)
 
         for baud in (9600, 460800, 921600):
             try:
                 s.set_baud(baud)
-                ok = s.version() == 0x0100 and len(s.read_words(0x1100, 0x7C)) == 0x7C
+                ok = s.version() >> 8 == 1 and len(s.read_words(0x1100, 0x7C)) == 0x7C
             except ProtocolError as e:
                 ok = False
                 print("     ", e)
             check("波特率 %d" % baud, ok)
             s.set_baud(115200)
-        check("切回 115200", s.version() == 0x0100)
+        check("切回 115200", s.version() >> 8 == 1)
 
         # 0x80 / 0x81 (DGUS I 寄存器)
         s.request(b"\x80\x01\x1E")
@@ -107,9 +107,9 @@ def main():
         check("错误 CRC 被丢弃", d == b"" and s.read_words(0x1100)[0] == 0x5566, d.hex(" "))
         s.set_config_flags(crc=False)
 
-        # 超出变量区
-        s.write_words(0x5000, [0x1234])
-        check("超范围地址 0x5000 (现状: 应答 OK 但读回 0)", s.read_words(0x5000)[0] == 0)
+        # 迪文变量区上部
+        s.write_words(0xFF00, [0x1234])
+        check("高地址变量 0xFF00 可读写", s.read_words(0xFF00)[0] == 0x1234)
 
         # 连续发送
         for page, n in ((1, 200), (1, 3000), (0, 3000)):

@@ -22,5 +22,14 @@ void proto_init(void);
 void proto_poll(void);
 uint16_t proto_brightness(void);
 int  proto_rotation(void);
+int  proto_encoding(void);              /* 变量区文字的编码 */
+
+#define ENC_GBK         0
+#define ENC_UNICODE     1
+#define ENC_UTF8        2
+
+/* 应用要求进入固件升级: 复位前在 RAM 顶部留这个标记给 bootloader */
+#define BOOT_FLAG_ADDR  0x20037FF0u
+#define BOOT_FLAG_MAGIC 0x55504454u     /* "UPDT" */
 
 #endif

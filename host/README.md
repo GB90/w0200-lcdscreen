@@ -14,6 +14,13 @@
 右上角"屏幕方向"选 0 / 90 / 180 / 270 度, 立即生效并保存在屏里。0 和 180 度用横屏演示包,
 90 和 270 度用竖屏演示包: 横竖切换后点一次"下载演示资源包"。
 
+## 固件升级
+
+点"固件升级…"选 `firmware\out\screen.bin`。已连接时直接升级; 屏没有应答时先点按钮选文件, 再给屏上电。
+传输中断不会变砖, 屏停在 bootloader, 重新发一次即可。
+
+命令行: `bin\lcdtool.exe /fw COM14 screen.bin 报告.txt`, 抓屏: `bin\lcdtool.exe /shot COM14 目录 页号...`
+
 手动读写会停掉演示数据。下载中途断开, 屏上显示 NO RESOURCE, 重新下载即可。
 假定屏的 CRC16 和"关闭应答"两个选项都没开启。
 
@@ -24,9 +31,9 @@ python make_resources.py     # 生成 res\ctrl.res.bin (改了演示页才需要
 build.bat                    # Visual C++ 2015, 生成 bin\
 ```
 
-命令行自测: `bin\lcdtool.exe /test COM14 报告.txt [图片]`
+命令行自测: `bin\lcdtool.exe /test COM14 报告.txt [图片]` (会下载演示包并改屏幕方向, 结束时回到横屏)
 
 ## 源码
 
-`main.cpp` 界面和演示数据, `device.cpp` 串口协议与换图, `make_resources.py` 演示页定义。
+`main.cpp` 界面和演示数据, `device.cpp` 串口协议、Ymodem 与换图, `make_resources.py` 演示页定义。
 变量地址约定: 第 n 页从 0x1000 + n*0x100 开始, 两边要一致。

@@ -32,7 +32,7 @@ def main():
         check("屏幕自检", st["lcd_ok"], "ID %06X" % st["lcd_id"])
         check("Flash 自检", st["flash_ok"], "ID %06X" % st["jedec"])
         check("资源有效", st["res_ok"], "页数 %d" % st["pages"])
-        check("版本", s.version() == 0x0100)
+        check("版本", s.version() >> 8 == 1)
 
         s.write_words(0x1100, [0x1234, 0xABCD, 0x0001])
         check("写后读回", s.read_words(0x1100, 3) == [0x1234, 0xABCD, 0x0001])
@@ -56,12 +56,12 @@ def main():
         except ProtocolError:
             check("畸形帧被忽略", True)
         t.write(b"\x00\x5A\x5A\xA5\x00\x5A\xA5\x03\xFF\xFF\xFF")     # 垃圾 + 零长度帧
-        check("垃圾后仍可通信", s.version() == 0x0100)
+        check("垃圾后仍可通信", s.version() >> 8 == 1)
 
         s.set_config_flags(crc=True)
-        check("CRC16 模式", s.version() == 0x0100)
+        check("CRC16 模式", s.version() >> 8 == 1)
         s.set_config_flags(crc=False)
-        check("关闭 CRC16", s.version() == 0x0100)
+        check("关闭 CRC16", s.version() >> 8 == 1)
 
         info = s.res_info()
         check("升级信息", info["res_ok"], str(info))

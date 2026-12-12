@@ -249,6 +249,23 @@ bool Screen::info(DeviceInfo &d)
     return true;
 }
 
+bool Screen::readScreen(int w, int h, std::vector<WORD> &px)
+{
+    px.assign(size_t(w) * h, 0);
+    for (int y = 0; y < h; y++) {
+        for (int x = 0; x < w; x += 100) {
+            int n = w - x < 100 ? w - x : 100;
+            Bytes p, r;
+            be16(p, x); be16(p, y); p.push_back(BYTE(n));
+            if (!upCmd(0x07, p, r, 1000) || r.size() < size_t(2 * n))
+                return false;
+            for (int i = 0; i < n; i++)
+                px[size_t(y) * w + x + i] = WORD((r[2 * i] << 8) | r[2 * i + 1]);
+        }
+    }
+    return true;
+}
+
 // ------------------------------------------------------------------ 资源升级
 
 bool Screen::upCmd(BYTE sub, const Bytes &payload, Bytes &reply, DWORD timeoutMs)
@@ -329,12 +346,172 @@ bool Screen::upgrade(const Bytes &img, int fastBaud, const std::function<void(si
     return ok;
 }
 
+// ------------------------------------------------------------------ 固件升级 (Ymodem-1K)
+
+bool isFirmware(const Bytes &fw)
+{
+    return fw.size() > 0x20C && fw.size() <= 0x3C000 && le32(&fw[0x200]) == 0x31505041 &&
+           le32(&fw[0x204]) == fw.size();
+}
+
+int Screen::getByte(DWORD timeoutMs)
+{
+    DWORD end = GetTickCount() + timeoutMs;
+    do {
+        BYTE b;
+        DWORD n = 0;
+        if (!ReadFile(m_h, &b, 1, &n, NULL))
+            return -1;
+        if (n)
+            return b;
+    } while ((int)(GetTickCount() - end) < 0);
+    return -1;
+}
+
+bool Screen::putBytes(const void *p, size_t n)
+{
+    DWORD done = 0;
+    return WriteFile(m_h, p, (DWORD)n, &done, NULL) && done == n;
+}
+
+// 等到 accept 里的某个字节; 其他字节丢掉。超时返回 -1
+int Screen::waitFor(const char *accept, DWORD timeoutMs)
+{
+    DWORD end = GetTickCount() + timeoutMs;
+    while ((int)(GetTickCount() - end) < 0) {
+        int c = getByte(20);
+        if (c > 0 && strchr(accept, c))
+            return c;
+    }
+    return -1;
+}
+
+bool Screen::sendBlock(BYTE seq, const BYTE *data, size_t len)
+{
+    Bytes f;
+    f.push_back(len == 128 ? 0x01 : 0x02);
+    f.push_back(seq);
+    f.push_back(BYTE(~seq));
+    f.insert(f.end(), data, data + len);
+    WORD crc = 0;
+    for (size_t i = 0; i < len; i++) {
+        crc ^= WORD(data[i] << 8);
+        for (int k = 0; k < 8; k++)
+            crc = (crc & 0x8000) ? WORD((crc << 1) ^ 0x1021) : WORD(crc << 1);
+    }
+    f.push_back(BYTE(crc >> 8));
+    f.push_back(BYTE(crc));
+
+    for (int attempt = 0; attempt < 6; attempt++) {
+        if (!putBytes(f.data(), f.size())) {
+            m_err = L"串口发送失败";
+            return false;
+        }
+        int c = waitFor("\x06\x15\x18", 5000);
+        if (c == 0x06)
+            return true;
+        if (c == 0x18) {
+            m_err = L"屏中止了升级 (看屏上的提示)";
+            return false;
+        }
+    }
+    m_err = L"数据包一直没有被确认";
+    return false;
+}
+
+bool Screen::ymodem(const Bytes &fw, const std::function<void(size_t, size_t)> &progress)
+{
+    BYTE head[128] = {0};
+    int n = sprintf_s((char *)head, sizeof(head), "screen.bin");
+    sprintf_s((char *)head + n + 1, sizeof(head) - n - 1, "%u", unsigned(fw.size()));
+    if (!sendBlock(0, head, sizeof(head)))
+        return false;
+    if (waitFor("C", 5000) < 0) {
+        m_err = L"屏没有开始接收";
+        return false;
+    }
+    BYTE block[1024], seq = 1;
+    for (size_t off = 0; off < fw.size(); off += sizeof(block), seq++) {
+        size_t k = fw.size() - off < sizeof(block) ? fw.size() - off : sizeof(block);
+        memset(block, 0x1A, sizeof(block));
+        memcpy(block, &fw[off], k);
+        if (!sendBlock(seq, block, sizeof(block)))
+            return false;
+        if (progress)
+            progress(off + k, fw.size());
+    }
+    const BYTE eot = 0x04;
+    for (int i = 0;; i++) {                     // 第一次 EOT 应答 NAK, 第二次 ACK
+        putBytes(&eot, 1);
+        int c = waitFor("\x06\x15\x18", 5000);
+        if (c == 0x06)
+            break;
+        if (c == 0x18 || i >= 3) {
+            m_err = L"屏没有确认结束";
+            return false;
+        }
+    }
+    if (waitFor("C\x18", 5000) != 'C') {
+        m_err = L"屏校验固件失败";
+        return false;
+    }
+    memset(head, 0, sizeof(head));              // 空文件名 = 没有下一个文件
+    return sendBlock(0, head, sizeof(head));
+}
+
+bool Screen::firmwareUpgrade(const std::wstring &port, const Bytes &fw, bool recover,
+                             const std::function<void(size_t, size_t)> &progress)
+{
+    if (!isFirmware(fw)) {
+        m_err = L"不是这块屏的应用固件 (要用 firmware\\build.bat 生成的 screen.bin)";
+        return false;
+    }
+    int old = m_baud;
+    if (!recover) {                             // 让正在运行的应用重启进 bootloader
+        Bytes d;
+        d.push_back(0x5A); d.push_back(0xA5);
+        if (!writeVP(0x0E07, d))
+            return false;
+        Sleep(50);
+        if (!setPortBaud(115200))
+            return false;
+        PurgeComm(m_h, PURGE_RXCLEAR);
+    } else {
+        if (!open(port, 115200))
+            return false;
+        bool found = false;
+        DWORD end = GetTickCount() + 30000;
+        while (!found && (int)(GetTickCount() - end) < 0) {
+            putBytes("BOOT", 4);
+            found = getByte(20) == 'C';
+        }
+        if (!found) {
+            m_err = L"30 秒内没有等到 bootloader, 请在点击后给屏重新上电";
+            close();
+            return false;
+        }
+        Sleep(200);
+        PurgeComm(m_h, PURGE_RXCLEAR);
+    }
+    if (waitFor("C", 6000) < 0) {
+        m_err = L"没有进入 bootloader";
+        setPortBaud(old);
+        return false;
+    }
+    bool ok = ymodem(fw, progress);
+    if (ok)
+        Sleep(2500);                            // 屏显示 DONE 后重启
+    setPortBaud(old);
+    return ok;
+}
+
 // ------------------------------------------------------------------ 资源包
 
 bool Package::load(const std::wstring &path)
 {
     m_base.clear();
     m_repl.clear();
+    m_jpeg.clear();
     HANDLE h = CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, 0, NULL);
     if (h == INVALID_HANDLE_VALUE)
         return false;
@@ -416,6 +593,11 @@ bool Package::build(Bytes &out, std::wstring &err) const
         if (rle.size() >= size_t(w) * h * 2) {      // 压不小就原样存
             rle.assign((const BYTE *)px, (const BYTE *)px + size_t(w) * h * 2);
             fmt = 0;
+        }
+        auto jt = m_jpeg.find(it->first);
+        if (jt != m_jpeg.end() && !jt->second.empty() && jt->second.size() < rle.size()) {
+            rle = jt->second;
+            fmt = 3;
         }
         while (out.size() & 3)
             out.push_back(0xFF);

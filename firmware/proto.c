@@ -167,11 +167,25 @@ static uint16_t g_pending_page = 0xFFFF;
 static uint32_t g_pending_baud;
 static uint8_t  g_pending_reset;
 static uint8_t  g_pending_rotate;
+static uint8_t  g_pending_redraw;
+static uint8_t  g_pending_boot;
+static int32_t  g_pending_popup = -1;           /* 页号, 0xFFFF = 关闭 */
+static uint32_t g_pending_popup_ms;
+static int32_t  g_pending_flags = -1;           /* CRC 开关在应答发出之后生效 */
+
+#define ENC_SHIFT       4                       /* cfg.flags 的第 4、5 位是文字编码 */
+
+int proto_encoding(void) { return (cfg.flags >> ENC_SHIFT) & 3; }
 
 static uint16_t sys_word(uint16_t a)
 {
     switch (a) {
+    case 0x000C: return (cfg.flags & CFG_F_CRC) ? 0x0080 : 0x0000;
+    case 0x000D: return 3225600u / cfg.baud;            /* 迪文的波特率设定值 */
     case 0x000F: return FW_VERSION;
+    case 0x0031: return 0x5A00 | cfg.bright;            /* 当前背光 */
+    case 0x0080: return (cfg.bright << 8) | cfg.bright;
+    case 0x0E06: return proto_encoding();
     case 0x0014: return g_page;                         /* 当前页面 */
     case 0x0082: return (cfg.bright << 8) | cfg.bright; /* 背光 */
     case 0x0E01: return cfg.baud >> 16;
@@ -199,6 +213,16 @@ static void sys_write(uint16_t a, const uint8_t *d, int n)
         if (n >= 4 && d[0] == 0x55 && d[1] == 0xAA && d[2] == 0x5A && d[3] == 0xA5)
             g_pending_reset = 1;
         break;
+    case 0x000C:                                        /* 迪文串口设置: 5A 模式 波特率值 */
+        if (n >= 4 && d[0] == 0x5A) {
+            uint32_t v = (d[2] << 8) | d[3];
+
+            if (v >= 2 && v <= 2688)
+                g_pending_baud = 3225600u / v;
+            g_pending_flags = (cfg.flags & ~CFG_F_CRC) | ((d[1] & 0x80) ? CFG_F_CRC : 0);
+        }
+        break;
+    case 0x0080:                                        /* 迪文背光设置, 这里只用开启亮度 */
     case 0x0082:                                        /* 背光 0x00~0x64 */
         if (n >= 1 && d[0] <= 100) {
             cfg.bright = d[0];
@@ -224,6 +248,22 @@ static void sys_write(uint16_t a, const uint8_t *d, int n)
     case 0x0E03:
         if (n >= 2)
             cfg.flags = (d[0] << 8) | d[1];
+        break;
+    case 0x0E05:                                        /* 弹窗: 页号 [时间, 单位 100ms] */
+        if (n >= 2) {
+            g_pending_popup = (d[0] << 8) | d[1];
+            g_pending_popup_ms = n >= 4 ? (uint32_t)((d[2] << 8) | d[3]) * 100u : 0;
+        }
+        break;
+    case 0x0E06:                                        /* 文字编码 0 GBK 1 UNICODE 2 UTF-8 */
+        if (n >= 2 && d[1] <= 2 && d[1] != proto_encoding()) {
+            cfg.flags = (cfg.flags & ~(3u << ENC_SHIFT)) | (d[1] << ENC_SHIFT);
+            g_pending_redraw = 1;
+        }
+        break;
+    case 0x0E07:                                        /* 进入固件升级 5A A5 */
+        if (n >= 2 && d[0] == 0x5A && d[1] == 0xA5)
+            g_pending_boot = 1;
         break;
     case 0x0E04:                                        /* 屏幕方向 0~3 */
         if (n >= 2 && d[0] == 0 && d[1] <= 3 && d[1] != cfg.rotate) {
@@ -323,6 +363,21 @@ static void upgrade(const uint8_t *f, int len)
         r[n++] = FW_VERSION >> 8; r[n++] = FW_VERSION & 0xFF;
         r[n++] = (g_self.flags & ST_RES_OK) ? 1 : 0;
         break;
+    case 0x07:                                          /* 读屏: x(2) y(2) 个数(1) -> RGB565 */
+        if (len < 7) { st = 2; break; }
+        {
+            int x = (f[2] << 8) | f[3], y = (f[4] << 8) | f[5], cnt = f[6], i;
+
+            if (cnt > 100 || x + cnt > LCD_W || y >= LCD_H) { st = 3; break; }
+            for (i = 0; i < cnt; i++) {
+                uint16_t px = lcd_read_pixel(x + i, y);
+
+                r[n++] = px >> 8;
+                r[n++] = (uint8_t)px;
+                hw_wdt_feed();
+            }
+        }
+        break;
     default:
         st = 7;
     }
@@ -417,11 +472,27 @@ static void after_ack(void)
             ui_error_screen("NO RESOURCE", "UPLOAD RES.BIN VIA UART3", "");
         }
     }
+    if (g_pending_redraw) {
+        g_pending_redraw = 0;
+        if ((g_self.flags & ST_RES_OK) && g_pending_page == 0xFFFF)
+            g_pending_page = g_page;
+    }
     if (g_pending_page != 0xFFFF) {
         uint16_t p = g_pending_page;
 
         g_pending_page = 0xFFFF;
         ui_goto(p);
+    }
+    if (g_pending_popup >= 0) {
+        if (g_pending_popup == 0xFFFF)
+            ui_popup_close();
+        else if (g_self.flags & ST_RES_OK)
+            ui_popup((uint16_t)g_pending_popup, g_pending_popup_ms);
+        g_pending_popup = -1;
+    }
+    if (g_pending_flags >= 0) {
+        cfg.flags = (uint16_t)g_pending_flags;
+        g_pending_flags = -1;
     }
     if (g_pending_baud) {
         uint32_t b = g_pending_baud;
@@ -430,6 +501,11 @@ static void after_ack(void)
         tx_wait();
         cfg.baud = b;
         uart_init(b);
+    }
+    if (g_pending_boot) {
+        tx_wait();
+        REG(BOOT_FLAG_ADDR) = BOOT_FLAG_MAGIC;
+        hw_reset();
     }
     if (g_pending_reset) {
         tx_wait();

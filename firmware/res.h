@@ -11,12 +11,16 @@
 #define MAX_PAGES       256
 #define MAX_IMAGES      1024
 #define MAX_FONTS       4
-#define MAX_GLYPHS      4096
+#define MAX_GLYPHS      24000           /* 够放整个 GBK */
 #define MAX_PAGE_CTRLS  64
 
 /* 图片编码 */
 #define IMG_RAW         0       /* RGB565 小端, 逐行 */
 #define IMG_RLE         1       /* 行索引 + 行程编码, 见 resource_format.md */
+#define IMG_ALPHA       2       /* 每像素 3 字节: RGB565 小端 + 透明度 */
+#define IMG_JPEG        3       /* 基线 JPEG 原文件 */
+
+#define PAGE_POPUP      1       /* page_t.flags: 这一页只用作弹窗 */
 
 typedef struct {
     uint32_t off;               /* 加载后变成 Flash 绝对地址 */
@@ -62,6 +66,9 @@ typedef struct {
 #define CT_GAUGE        13      /* 指针仪表 */
 #define CT_CHART        14      /* 实时曲线, 每写一次变量加一个点 */
 #define CT_TABLE        15      /* 表格 / 列表, 首字是高亮行号, 之后是字符串 */
+#define CT_GRAPH        16      /* 绘图: 变量区里是迪文基本图形指令 */
+#define CT_QR           17      /* 二维码 */
+#define CT_PANEL        18      /* 实心框, 用作弹窗底板 */
 
 /* 加载结果 */
 #define RES_OK          0
@@ -75,9 +82,10 @@ extern uint32_t g_res_size;
 extern page_t   g_pages[MAX_PAGES];
 extern img_t    g_images[MAX_IMAGES];
 extern font_t   g_fonts[MAX_FONTS];
-extern uint16_t g_codes[MAX_FONTS][MAX_GLYPHS];
 
 int  res_load(void);
-int  res_page_ctrls(uint16_t page, ctrl_t *out);       /* 返回控件个数 */
+/* 返回控件个数; sp[] 是各控件的描述指针地址, 0 = 没有 */
+int  res_page_ctrls(uint16_t page, ctrl_t *out, uint16_t *sp);
+uint16_t res_u2g(uint16_t unicode);                     /* Unicode -> GBK, 字库里没有返回 '?' */
 
 #endif

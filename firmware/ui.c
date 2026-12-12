@@ -1,6 +1,8 @@
 #include "ui.h"
 #include "gfx.h"
 #include "hw.h"
+#include "proto.h"
+#include "third_party/qrcodegen.h"
 #include <string.h>
 #include <math.h>
 
@@ -10,15 +12,25 @@
 #define TABLE_MAX       240             /* 表格字符串最大字节数 */
 #define CH_N            8               /* 曲线通道数 (一个变量地址一个通道) */
 #define CH_LEN          320             /* 每个通道保留的点数 */
+#define SP_WORDS        12              /* 描述指针占的字数 */
+#define SLOTS           (2 * MAX_PAGE_CTRLS)    /* 前面是页面控件, 后面是弹窗控件 */
+#define GRAPH_MAX       1024            /* 绘图指令默认最大字数 */
+#define QR_VERSION_MAX  10
 
 uint16_t g_vp[VP_WORDS];
 uint16_t g_page;
 
-static ctrl_t   pc[MAX_PAGE_CTRLS];
-static int      npc;
-static uint16_t anim_frame[MAX_PAGE_CTRLS];
-static uint32_t anim_next[MAX_PAGE_CTRLS];
-static uint8_t  anim_shown[MAX_PAGE_CTRLS];
+static ctrl_t   pc[SLOTS];
+static uint16_t psp[SLOTS];             /* 描述指针地址, 0 = 没有 */
+static int      npc, nbase;             /* nbase ~ npc-1 是弹窗控件 */
+static uint16_t anim_frame[SLOTS];
+static uint32_t anim_next[SLOTS];
+static uint8_t  anim_shown[SLOTS];
+
+static int      pop_x0, pop_y0, pop_x1, pop_y1;   /* 弹窗范围 [x0,x1) x [y0,y1) */
+static uint32_t pop_until;              /* 0 = 不自动关 */
+static uint16_t pop_solid;              /* 弹窗底板颜色 */
+static uint16_t s_bg = 0xFFFF;          /* 当前正在画的控件下面的背景图 */
 
 /* 曲线记录按变量地址保存, 不在当前页时也继续记 */
 typedef struct {
@@ -35,7 +47,44 @@ static uint16_t vp_word(uint16_t addr)
 
 static uint16_t cur_bg(void)
 {
+    return s_bg;
+}
+
+static uint16_t page_bg(void)
+{
     return g_page < g_n_pages ? g_pages[g_page].bg : 0xFFFF;
+}
+
+/* 画第 i 个控件之前: 弹窗里的控件背景是底板颜色, 页面控件背景是页面背景图 */
+static void set_bg(int i)
+{
+    if (i >= nbase) {
+        s_bg = 0xFFFF;
+        g_gfx_solid = pop_solid;
+    } else {
+        s_bg = page_bg();
+        g_gfx_solid = 0;
+    }
+}
+
+static int popup_open(void)
+{
+    return npc > nbase;
+}
+
+static int overlaps(const ctrl_t *c, int x0, int y0, int x1, int y1)
+{
+    return c->x < x1 && c->x + c->w > x0 && c->y < y1 && c->y + c->h > y0;
+}
+
+/* 超出屏幕 (含被描述指针移出屏幕 = 隐藏) 或被弹窗挡住的控件不画 */
+static int visible(int i)
+{
+    const ctrl_t *c = &pc[i];
+
+    if (c->w == 0 || c->h == 0 || c->x + c->w > LCD_W || c->y + c->h > LCD_H)
+        return 0;
+    return !(i < nbase && popup_open() && overlaps(c, pop_x0, pop_y0, pop_x1, pop_y1));
 }
 
 /* 用背景恢复一块区域并送屏 (按行分块, 不受缓冲区大小限制) */
@@ -87,22 +136,76 @@ static void draw_string(const ctrl_t *c, const uint8_t *s, int n)
     gfx_push(c->x, c->y, w, h, g_gfx_buf);
 }
 
-/* 从变量区取字符串, 0x00 或 0xFF 结束 */
-static int vp_string(const ctrl_t *c, uint8_t *s)
+/*
+ * 从变量区取字符串, 按当前编码转成 GBK (字库按 GBK 排)。max 是变量区里最多占的字节数。
+ * GBK / UTF-8 以 0x00 或 0xFF 结束, UNICODE (大端) 以 0x0000 或 0xFFFF 结束。
+ */
+static uint8_t vp_byte(uint16_t addr, int n)
 {
-    int n = 0, max = c->p[4] ? c->p[4] : 64;
+    uint16_t w = vp_word(addr + n / 2);
 
-    if (max > TEXT_MAX)
-        max = TEXT_MAX;
-    while (n < max) {
-        uint16_t w = vp_word(c->vp + n / 2);
-        uint8_t b = (n & 1) ? (uint8_t)w : (uint8_t)(w >> 8);
+    return (n & 1) ? (uint8_t)w : (uint8_t)(w >> 8);
+}
 
+static int put_code(uint8_t *out, int n, uint16_t uni)
+{
+    uint16_t g = res_u2g(uni);
+
+    if (g >= 0x100)
+        out[n++] = g >> 8;
+    out[n++] = (uint8_t)g;
+    return n;
+}
+
+static int vp_decode(uint16_t addr, int max, uint8_t *out)
+{
+    int enc = proto_encoding(), i = 0, n = 0;
+
+    while (i < max) {
+        uint8_t b;
+
+        if (enc == ENC_UNICODE) {
+            uint16_t w = vp_word(addr + i / 2);
+
+            if (w == 0 || w == 0xFFFF || i + 1 >= max)
+                break;
+            i += 2;
+            n = put_code(out, n, w);
+            continue;
+        }
+        b = vp_byte(addr, i);
         if (b == 0 || b == 0xFF)
             break;
-        s[n++] = b;
+        if (enc != ENC_UTF8 || b < 0x80) {
+            out[n++] = b;
+            i++;
+            continue;
+        }
+        {
+            int len = b >= 0xF0 ? 4 : b >= 0xE0 ? 3 : 2, k;
+            uint32_t u = b & (0x3F >> (len - 1));
+
+            if (i + len > max)
+                break;
+            for (k = 1; k < len; k++)
+                u = (u << 6) | (vp_byte(addr, i + k) & 0x3F);
+            i += len;
+            n = put_code(out, n, u > 0xFFFF ? '?' : (uint16_t)u);
+        }
     }
     return n;
+}
+
+static int text_max(const ctrl_t *c)
+{
+    int max = c->p[4] ? c->p[4] : 64;
+
+    return max > TEXT_MAX ? TEXT_MAX : max;
+}
+
+static int vp_string(const ctrl_t *c, uint8_t *s)
+{
+    return vp_decode(c->vp, text_max(c), s);
 }
 
 static void draw_text(const ctrl_t *c)
@@ -150,6 +253,8 @@ static void draw_num(const ctrl_t *c)
 
     if (type == 0)      v = (int16_t)vp_word(c->vp);
     else if (type == 1) v = vp_word(c->vp);
+    else if (type == 4) v = vp_word(c->vp) >> 8;
+    else if (type == 5) v = vp_word(c->vp) & 0xFF;
     else                v = (int32_t)(((uint32_t)vp_word(c->vp) << 16) | vp_word(c->vp + 1));
 
     if (v < 0 && type != 3) {
@@ -208,7 +313,7 @@ static void draw_icon(const ctrl_t *c)
     uint16_t v = vp_word(c->vp);
 
     if (v < c->p[1] && c->p[0] + v < g_n_images)
-        gfx_image(&g_images[c->p[0] + v], c->x, c->y);
+        gfx_image(&g_images[c->p[0] + v], c->x, c->y, cur_bg());
 }
 
 /* 指示灯: p0 亮色, p1 灭色, p2 边框色 */
@@ -463,14 +568,7 @@ static void draw_table(const ctrl_t *c)
     if (rh < 8 || w > LCD_W || w * rh > GFX_BUF_PIXELS || cols > 4)
         return;
     fh = font < g_n_fonts ? g_fonts[font].h : 0;
-    while (n < max) {
-        uint16_t word = vp_word(c->vp + 1 + n / 2);
-        uint8_t b = (n & 1) ? (uint8_t)word : (uint8_t)(word >> 8);
-
-        if (b == 0 || b == 0xFF)
-            break;
-        s[n++] = b;
-    }
+    n = vp_decode(c->vp + 1, max, s);
     for (r = 0; r < rows; r++) {
         uint16_t bg = r == 0 ? c->p[3] : (r == sel ? 0x2B5D : c->p[2]);
         int x = 0;
@@ -508,19 +606,225 @@ static void draw_table(const ctrl_t *c)
     }
 }
 
+/* ---------------- 绘图 (迪文基本图形指令) ---------------- */
+
+static void fill_rect(const canvas_t *cv, int x0, int y0, int x1, int y1, uint16_t color, int xorop)
+{
+    int x, y;
+
+    y0 -= cv->y0;
+    y1 -= cv->y0;
+    if (x0 < 0) x0 = 0;
+    if (y0 < 0) y0 = 0;
+    if (x1 >= cv->w) x1 = cv->w - 1;
+    if (y1 >= cv->h) y1 = cv->h - 1;
+    for (y = y0; y <= y1; y++)
+        for (x = x0; x <= x1; x++) {
+            if (xorop)
+                g_gfx_buf[y * cv->w + x] ^= color;
+            else
+                g_gfx_buf[y * cv->w + x] = color;
+        }
+}
+
+static void ellipse(const canvas_t *cv, int cx, int cy, int a, int b, uint16_t color)
+{
+    int n = 4 * (a > b ? a : b) + 8, i, px = cx + a, py = cy;
+
+    if (a <= 0 || b <= 0 || a > 1000 || b > 1000 || cy + b < cv->y0 || cy - b >= cv->y0 + cv->h)
+        return;
+    if (n > 720)
+        n = 720;
+    for (i = 1; i <= n; i++) {
+        float t = i * 6.2831853f / n;
+        int x = cx + (int)floorf(a * cosf(t) + 0.5f), y = cy + (int)floorf(b * sinf(t) + 0.5f);
+
+        line(cv, px, py, x, y, 1, color);
+        px = x;
+        py = y;
+    }
+}
+
+/* 坐标限制一下, 错误的指令不会让画线循环跑很久 */
+static int coord(uint16_t v, int origin)
+{
+    int k = (int16_t)v;
+
+    if (k < -2000) k = -2000;
+    if (k > 2000) k = 2000;
+    return k - origin;
+}
+
+/*
+ * 指令: 命令字, 数据包个数 n, 数据...; 可以连着写多条, 0xFF00 结束。坐标是屏幕绝对坐标。
+ * 每包第一个坐标的高字节是 0xFF 时结束, 0xFE 时跳过这一包。
+ */
+static void graph_replay(const ctrl_t *c, const canvas_t *cv, int max)
+{
+    uint32_t p = c->vp, end = (uint32_t)c->vp + max;
+    int ox = c->x, oy = c->y;
+
+#define W(k)    vp_word((uint16_t)(p + (k)))
+#define X(k)    coord(W(k), ox)
+#define Y(k)    coord(W(k), oy)
+    while (p + 2 <= end) {
+        uint16_t cmd = W(0), color = 0;
+        int n = W(1), i, len, first = 0, px = 0, py = 0, have = 0;
+
+        p += 2;
+        switch (cmd) {
+        case 0x0001: len = 3; break;                            /* 点: x y 色 */
+        case 0x0002: len = 2; color = W(0); first = 1; n++; break;  /* 折线: 色, n+1 个点 */
+        case 0x0003: case 0x0004: case 0x000D: len = 5; break;  /* 框 填充框 异或框 */
+        case 0x0005: len = 4; break;                            /* 圆: x y r 色 */
+        case 0x0009: len = 3; color = W(0); first = 1; break;   /* 竖线: 色, x y0 y1 */
+        case 0x000A: len = 4; color = W(0); first = 1; break;   /* 线段: 色, x0 y0 x1 y1 */
+        case 0x0011: len = 5; break;                            /* 椭圆: x y a b 色 */
+        default:     return;
+        }
+        p += first;
+        for (i = 0; i < n; i++, p += len) {
+            uint8_t hi = W(0) >> 8;
+
+            if (p + len > end || hi == 0xFF)
+                return;
+            if (hi == 0xFE)
+                continue;
+            switch (cmd) {
+            case 0x0001:
+                dot(cv, X(0), Y(1), 1, W(2));
+                break;
+            case 0x0002:
+                if (have)
+                    line(cv, px, py, X(0), Y(1), 1, color);
+                px = X(0);
+                py = Y(1);
+                have = 1;
+                break;
+            case 0x0003:
+                line(cv, X(0), Y(1), X(2), Y(1), 1, W(4));
+                line(cv, X(2), Y(1), X(2), Y(3), 1, W(4));
+                line(cv, X(2), Y(3), X(0), Y(3), 1, W(4));
+                line(cv, X(0), Y(3), X(0), Y(1), 1, W(4));
+                break;
+            case 0x0004:
+                fill_rect(cv, X(0), Y(1), X(2), Y(3), W(4), 0);
+                break;
+            case 0x000D:
+                fill_rect(cv, X(0), Y(1), X(2), Y(3), W(4), 1);
+                break;
+            case 0x0005:
+                ellipse(cv, X(0), Y(1), (int16_t)W(2), (int16_t)W(2), W(3));
+                break;
+            case 0x0009:
+                line(cv, X(0), Y(1), X(0), Y(2), 1, color);
+                break;
+            case 0x000A:
+                line(cv, X(0), Y(1), X(2), Y(3), 1, color);
+                break;
+            case 0x0011:
+                ellipse(cv, X(0), Y(1), (int16_t)W(2), (int16_t)W(3), W(4));
+                break;
+            }
+            hw_wdt_feed();
+        }
+    }
+#undef W
+#undef X
+#undef Y
+}
+
+static int graph_words(const ctrl_t *c)
+{
+    return c->p[0] ? c->p[0] : GRAPH_MAX;
+}
+
+/* 控件可能大于缓冲区, 分横条: 每条铺背景后把全部指令重放一遍 */
+static void draw_graph(const ctrl_t *c)
+{
+    int w = c->w, h = c->h, top, rows;
+    canvas_t cv;
+
+    if (w < 1 || h < 1 || w > LCD_W)
+        return;
+    rows = GFX_BUF_PIXELS / w;
+    for (top = 0; top < h; top += rows) {
+        cv.w = w;
+        cv.h = h - top < rows ? h - top : rows;
+        cv.y0 = top;
+        gfx_bg_region(cur_bg(), c->x, c->y + top, w, cv.h, g_gfx_buf);
+        graph_replay(c, &cv, graph_words(c));
+        gfx_push(c->x, c->y + top, w, cv.h, g_gfx_buf);
+        hw_wdt_feed();
+    }
+}
+
+/* 二维码: p0 深色, p1 浅色, p2 纠错级别 0~3, p3 最大字节数。内容按原始字节编码 */
+static void draw_qr(const ctrl_t *c)
+{
+    static uint8_t qr[qrcodegen_BUFFER_LEN_FOR_VERSION(QR_VERSION_MAX)];
+    static uint8_t tmp[qrcodegen_BUFFER_LEN_FOR_VERSION(QR_VERSION_MAX)];
+    int max = c->p[3] ? c->p[3] : 200, n = 0, size, scale, x, y, org;
+
+    if (max > 213)
+        max = 213;
+    while (n < max) {
+        uint8_t b = vp_byte(c->vp, n);
+
+        if (b == 0 || b == 0xFF)
+            break;
+        tmp[n++] = b;
+    }
+    gfx_fill(c->x, c->y, c->w, c->w, c->p[1]);
+    if (!n || !qrcodegen_encodeBinary(tmp, n, qr, (enum qrcodegen_Ecc)(c->p[2] & 3), 1, QR_VERSION_MAX,
+                                      qrcodegen_Mask_0, true))
+        return;
+    size = qrcodegen_getSize(qr);
+    scale = c->w / (size + 4);                  /* 四周至少留 2 个模块的空白 */
+    if (!scale)
+        return;
+    org = (c->w - scale * size) / 2;
+    for (y = 0; y < size; y++) {
+        for (x = 0; x < size; x++)
+            if (qrcodegen_getModule(qr, x, y))
+                gfx_fill(c->x + org + x * scale, c->y + org + y * scale, scale, scale, c->p[0]);
+        hw_wdt_feed();
+    }
+}
+
+/* 实心框: p0 填充色, p1 边框色, p2 边框粗细 */
+static void draw_panel(const ctrl_t *c)
+{
+    int t = c->p[2], x = c->x, y = c->y, w = c->w, h = c->h;
+
+    if (2 * t > w || 2 * t > h)
+        t = 0;
+    gfx_fill(x, y, w, t, c->p[1]);
+    gfx_fill(x, y + h - t, w, t, c->p[1]);
+    gfx_fill(x, y + t, t, h - 2 * t, c->p[1]);
+    gfx_fill(x + w - t, y + t, t, h - 2 * t, c->p[1]);
+    gfx_fill(x + t, y + t, w - 2 * t, h - 2 * t, c->p[0]);
+}
+
 static void anim_frame_draw(int i)
 {
     const ctrl_t *c = &pc[i];
 
     if (c->p[0] + anim_frame[i] < g_n_images)
-        gfx_image(&g_images[c->p[0] + anim_frame[i]], c->x, c->y);
+        gfx_image(&g_images[c->p[0] + anim_frame[i]], c->x, c->y, cur_bg());
 }
 
 static void draw_ctrl(int i)
 {
     const ctrl_t *c = &pc[i];
 
+    if (!visible(i))
+        return;
+    set_bg(i);
     switch (c->type) {
+    case CT_GRAPH: draw_graph(c); break;
+    case CT_QR:    draw_qr(c); break;
+    case CT_PANEL: draw_panel(c); break;
     case CT_TEXT:  draw_text(c); break;
     case CT_NUM:   draw_num(c); break;
     case CT_ICON:  draw_icon(c); break;
@@ -544,7 +848,7 @@ static void draw_ctrl(int i)
     case CT_RECT:  gfx_fill(c->x, c->y, c->w, c->h, vp_word(c->vp)); break;
     case CT_IMAGE:
         if (c->p[0] < g_n_images)
-            gfx_image(&g_images[c->p[0]], c->x, c->y);
+            gfx_image(&g_images[c->p[0]], c->x, c->y, cur_bg());
         break;
     case CT_ANIM:
         if (vp_word(c->vp)) {
@@ -560,14 +864,237 @@ static void draw_ctrl(int i)
 static int ctrl_words(const ctrl_t *c)
 {
     if (c->type == CT_TEXT || c->type == CT_SCROLL)
-        return ((c->p[4] ? c->p[4] : 64) + 1) / 2;
-    if (c->type == CT_NUM && c->p[6] >= 2)
+        return (text_max(c) + 1) / 2;
+    if (c->type == CT_NUM && (c->p[6] == 2 || c->p[6] == 3))
         return 2;
     if (c->type == CT_CHART)
         return c->p[6] > 1 ? 2 : 1;
     if (c->type == CT_TABLE)
         return 1 + ((c->p[4] && c->p[4] < TABLE_MAX ? c->p[4] : TABLE_MAX) + 1) / 2;
+    if (c->type == CT_GRAPH)
+        return graph_words(c);
+    if (c->type == CT_QR)
+        return ((c->p[3] ? c->p[3] : 200) + 1) / 2;
     return 1;
+}
+
+/* ---------------- 描述指针 (SP) ---------------- */
+/*
+ * 布局兼容迪文: +0 变量地址, +1 X, +2 Y;
+ * 数字 (迪文 0x10): +3 颜色, +4 字号 (低字节 = 字宽点数), +5 对齐:整数位, +6 小数位:数据类型
+ * 文本 (迪文 0x11, 静态文本和滚动文字相同): +3 颜色, +4~+7 文本框 Xs Ys Xe Ye, +8 最大字节数, +10 字宽:字高
+ * 其他控件: +3 主颜色, +4 宽, +5 高
+ * 不在屏内的坐标 = 隐藏。
+ */
+static int is_text(int type)
+{
+    return type == CT_TEXT || type == CT_LABEL || type == CT_SCROLL;
+}
+
+static int sp_valid(uint16_t sp)
+{
+    return sp >= VP_BASE && (uint32_t)sp + SP_WORDS <= (uint32_t)VP_BASE + VP_WORDS;
+}
+
+/* 主颜色存在哪个参数里, -1 = 没有 */
+static int color_param(int type)
+{
+    switch (type) {
+    case CT_TEXT: case CT_NUM: case CT_LABEL: case CT_SCROLL: case CT_TABLE: return 1;
+    case CT_BAR: case CT_ARC: case CT_GAUGE: case CT_CHART: return 2;
+    case CT_LED: case CT_SWITCH: case CT_QR: case CT_PANEL: return 0;
+    }
+    return -1;
+}
+
+static int font_by_height(int h, int cur)
+{
+    int i, best = cur, err = 1000;
+
+    for (i = 0; i < g_n_fonts; i++) {
+        int e = g_fonts[i].h > h ? g_fonts[i].h - h : h - g_fonts[i].h;
+
+        if (e < err) {
+            err = e;
+            best = i;
+        }
+    }
+    return best;
+}
+
+static int font_height(int font)
+{
+    return font < g_n_fonts ? g_fonts[font].h : 0;
+}
+
+static const uint8_t num_to_dgus[6] = { 0, 5, 1, 6, 2, 3 };     /* 本机类型 -> 迪文类型 */
+static const uint8_t dgus_to_num[7] = { 0, 2, 4, 5, 0, 1, 3 };
+static const uint8_t align_swap[4] = { 0, 2, 1, 0 };            /* 迪文: 1 右 2 中; 本机: 1 中 2 右 */
+
+/* 资源加载后, 按控件原始属性填好描述指针区 */
+static void sp_init(const ctrl_t *c, uint16_t sp)
+{
+    uint16_t *w;
+    int k = color_param(c->type);
+
+    if (!sp_valid(sp))
+        return;
+    w = &g_vp[sp - VP_BASE];
+    memset(w, 0, SP_WORDS * sizeof(w[0]));
+    w[0] = c->vp;
+    w[1] = c->x;
+    w[2] = c->y;
+    w[3] = k < 0 ? 0 : c->p[k];
+    if (is_text(c->type)) {
+        int h = font_height(c->p[0]);
+
+        w[4] = c->x;
+        w[5] = c->y;
+        w[6] = c->x + c->w - 1;
+        w[7] = c->y + c->h - 1;
+        w[8] = text_max(c);
+        w[10] = ((h / 2) << 8) | h;
+    } else if (c->type == CT_NUM) {
+        w[4] = font_height(c->p[0]) / 2;
+        w[5] = (align_swap[c->p[3] & 3] << 8) | (c->p[4] & 0xFF);
+        w[6] = (c->p[5] << 8) | num_to_dgus[c->p[6] < 6 ? c->p[6] : 0];
+    } else {
+        w[4] = c->w;
+        w[5] = c->h;
+    }
+}
+
+static void sp_apply(ctrl_t *c, uint16_t sp)
+{
+    int k = color_param(c->type);
+    const uint16_t *w;
+
+    if (!sp_valid(sp))
+        return;
+    w = &g_vp[sp - VP_BASE];
+    c->vp = c->type == CT_LABEL || c->type == CT_IMAGE || c->type == CT_PANEL ? 0 : w[0];
+    c->x = w[1];
+    c->y = w[2];
+    if (k >= 0)
+        c->p[k] = w[3];
+    if (is_text(c->type)) {
+        int tw = (int)w[6] - w[4] + 1, th = (int)w[7] - w[5] + 1;
+
+        c->w = tw > 0 && tw <= 1024 ? tw : 0;
+        c->h = th > 0 && th <= 1024 ? th : 0;
+        if (c->type != CT_LABEL && w[8])
+            c->p[4] = w[8];
+        c->p[0] = font_by_height(w[10] & 0xFF, c->p[0]);
+    } else if (c->type == CT_NUM) {
+        c->p[0] = font_by_height((w[4] & 0xFF) * 2, c->p[0]);
+        c->p[3] = align_swap[(w[5] >> 8) & 3];
+        c->p[4] = w[5] & 0xFF;
+        c->p[5] = (w[6] >> 8) > 9 ? 9 : w[6] >> 8;
+        c->p[6] = dgus_to_num[(w[6] & 0xFF) < 7 ? (w[6] & 0xFF) : 0];
+    } else if (c->type != CT_ICON && c->type != CT_ANIM && c->type != CT_IMAGE) {
+        c->w = w[4] <= 1024 ? w[4] : 0;
+        c->h = w[5] <= 1024 ? w[5] : 0;
+    }
+}
+
+/* 主机只改了 X/Y 或只改了文本框时, 让两者保持一致 */
+static void sp_sync(const ctrl_t *c, uint16_t sp, uint16_t addr, int nwords)
+{
+    uint16_t *w;
+    int k;
+
+    if (!is_text(c->type) || !sp_valid(sp))
+        return;
+    w = &g_vp[sp - VP_BASE];
+    for (k = 0; k < 2; k++) {                   /* k = 0: 横向, 1: 纵向 */
+        int pos = sp + 1 + k, box = sp + 4 + k;
+
+        if (box >= addr && box < addr + nwords) {
+            w[1 + k] = w[4 + k];                /* 写了文本框: 位置跟着走 */
+        } else if (pos >= addr && pos < addr + nwords) {
+            int d = (int)w[1 + k] - w[4 + k];   /* 写了位置: 文本框整体平移 */
+
+            w[4 + k] += d;
+            w[6 + k] += d;
+        }
+    }
+}
+
+/* ---------------- 页面与弹窗 ---------------- */
+
+/* 装入一页的控件到 pc[first..], 返回个数 */
+static int load_ctrls(uint16_t page, int first)
+{
+    int i, n = res_page_ctrls(page, pc + first, psp + first);
+
+    for (i = first; i < first + n; i++) {
+        sp_apply(&pc[i], psp[i]);
+        anim_frame[i] = 0;
+        anim_shown[i] = 0;
+        anim_next[i] = g_ms;
+        if (pc[i].type == CT_ANIM && pc[i].p[3] && pc[i].vp >= VP_BASE)
+            g_vp[pc[i].vp - VP_BASE] = 1;       /* 自动播放 */
+    }
+    return n;
+}
+
+/* 恢复一块区域的背景, 再把压在上面的控件重画 */
+static void repaint(int x0, int y0, int x1, int y1)
+{
+    int i;
+
+    if (x0 < 0) x0 = 0;
+    if (y0 < 0) y0 = 0;
+    if (x1 > LCD_W) x1 = LCD_W;
+    if (y1 > LCD_H) y1 = LCD_H;
+    if (x0 >= x1 || y0 >= y1)
+        return;
+    s_bg = page_bg();
+    g_gfx_solid = 0;
+    restore_bg(x0, y0, x1 - x0, y1 - y0);
+    for (i = 0; i < npc; i++) {
+        if (overlaps(&pc[i], x0, y0, x1, y1)) {
+            draw_ctrl(i);
+            hw_wdt_feed();
+        }
+    }
+}
+
+void ui_popup_close(void)
+{
+    pop_until = 0;
+    if (!popup_open())
+        return;
+    npc = nbase;
+    repaint(pop_x0, pop_y0, pop_x1, pop_y1);
+}
+
+void ui_popup(uint16_t page, uint32_t ms)
+{
+    int i, n;
+
+    ui_popup_close();
+    if (page >= g_n_pages || !(n = load_ctrls(page, nbase)))
+        return;
+    npc = nbase + n;
+    pop_x0 = pop_y0 = 0x7FFF;
+    pop_x1 = pop_y1 = 0;
+    pop_solid = 0;
+    for (i = nbase; i < npc; i++) {             /* 弹窗范围 = 所有控件的外接矩形 */
+        const ctrl_t *c = &pc[i];
+
+        if (c->x < pop_x0) pop_x0 = c->x;
+        if (c->y < pop_y0) pop_y0 = c->y;
+        if (c->x + c->w > pop_x1) pop_x1 = c->x + c->w;
+        if (c->y + c->h > pop_y1) pop_y1 = c->y + c->h;
+        if (c->type == CT_PANEL && !pop_solid)
+            pop_solid = c->p[0];
+    }
+    pop_until = ms ? (g_ms + ms) | 1 : 0;
+    for (i = nbase; i < npc; i++) {
+        draw_ctrl(i);
+        hw_wdt_feed();
+    }
 }
 
 /* ---------------- 对外接口 ---------------- */
@@ -578,9 +1105,11 @@ void ui_res_loaded(void)
     int i, s, n;
 
     nch = 0;
+    npc = nbase = 0;
     for (page = 0; page < g_n_pages; page++) {
-        n = res_page_ctrls(page, pc);
+        n = res_page_ctrls(page, pc, psp);
         for (i = 0; i < n; i++) {
+            sp_init(&pc[i], psp[i]);
             if (pc[i].type != CT_CHART)
                 continue;
             for (s = 0; s < (pc[i].p[6] > 1 ? 2 : 1); s++) {
@@ -593,7 +1122,6 @@ void ui_res_loaded(void)
         }
         hw_wdt_feed();
     }
-    npc = 0;                            /* pc[] 已被覆盖, 等下一次 ui_goto */
 }
 
 void ui_goto(uint16_t page)
@@ -603,31 +1131,22 @@ void ui_goto(uint16_t page)
     if (page >= g_n_pages)
         return;
     g_page = page;
-    npc = res_page_ctrls(page, pc);
+    pop_until = 0;
+    npc = nbase = 0;
+    npc = nbase = load_ctrls(page, 0);
 
-    {                                   /* 当前方向放不下的控件不画 */
-        int k = 0;
-
-        for (i = 0; i < npc; i++)
-            if (pc[i].x + pc[i].w <= LCD_W && pc[i].y + pc[i].h <= LCD_H)
-                pc[k++] = pc[i];
-        npc = k;
-    }
     {
         uint16_t bg = g_pages[page].bg;
         int fit = bg < g_n_images && g_images[bg].w <= LCD_W && g_images[bg].h <= LCD_H;
 
-        if (!fit || g_images[bg].w < LCD_W || g_images[bg].h < LCD_H)
+        g_gfx_solid = 0;
+        if (!fit || g_images[bg].w < LCD_W || g_images[bg].h < LCD_H || g_images[bg].fmt == IMG_ALPHA)
             gfx_fill(0, 0, LCD_W, LCD_H, 0);
         if (fit)
-            gfx_image(&g_images[bg], 0, 0);
+            gfx_image(&g_images[bg], 0, 0, 0xFFFF);
     }
 
     for (i = 0; i < npc; i++) {
-        anim_frame[i] = 0;
-        anim_shown[i] = 0;
-        if (pc[i].type == CT_ANIM && pc[i].p[3] && pc[i].vp >= VP_BASE)
-            g_vp[pc[i].vp - VP_BASE] = 1;       /* 自动播放 */
         draw_ctrl(i);
         hw_wdt_feed();
     }
@@ -654,8 +1173,27 @@ void ui_vp_write(uint16_t addr, const uint8_t *bytes, int nwords)
         }
     }
     for (i = 0; i < npc; i++) {
-        const ctrl_t *c = &pc[i];
+        ctrl_t *c = &pc[i];
 
+        if (psp[i] && psp[i] < addr + nwords && addr < psp[i] + SP_WORDS) {
+            ctrl_t old = *c;
+
+            sp_sync(c, psp[i], addr, nwords);
+            sp_apply(c, psp[i]);
+            if (memcmp(&old, c, sizeof(old)) != 0) {
+                anim_frame[i] = 0;
+                if (i >= nbase) {               /* 弹窗里的控件: 整个弹窗重画 */
+                    int k;
+
+                    for (k = nbase; k < npc; k++)
+                        draw_ctrl(k);
+                } else {                        /* 先擦掉原来的位置 */
+                    repaint(old.x, old.y, old.x + old.w, old.y + old.h);
+                    draw_ctrl(i);
+                }
+                continue;
+            }
+        }
         if (c->type == CT_IMAGE || c->vp == 0)
             continue;
         if (addr < c->vp + ctrl_words(c) && c->vp < addr + nwords)
@@ -679,11 +1217,14 @@ void ui_tick(void)
 {
     int i;
 
+    if (pop_until && (int32_t)(g_ms - pop_until) >= 0)
+        ui_popup_close();
     for (i = 0; i < npc; i++) {
         const ctrl_t *c = &pc[i];
 
-        if ((int32_t)(g_ms - anim_next[i]) < 0)
+        if ((int32_t)(g_ms - anim_next[i]) < 0 || !visible(i))
             continue;
+        set_bg(i);
         if (c->type == CT_ANIM && vp_word(c->vp) && c->p[1]) {
             anim_frame_draw(i);
             anim_shown[i] = 1;
@@ -702,6 +1243,8 @@ void ui_tick(void)
 
 void ui_error_screen(const char *l1, const char *l2, const char *l3)
 {
+    npc = nbase = 0;
+    pop_until = 0;
     gfx_fill(0, 0, LCD_W, LCD_H, 0x0000);
     gfx_builtin_text(16, 40, l1, 2, 0xF800, 0x0000);
     gfx_builtin_text(16, 100, l2, 1, 0xFFFF, 0x0000);

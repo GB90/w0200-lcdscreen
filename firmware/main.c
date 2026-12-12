@@ -7,10 +7,13 @@
 #include "ui.h"
 #include "proto.h"
 
+#define APP_ADDR        0x08004000u
+
 int main(void)
 {
     char l3[32];
 
+    REG(0xE000ED08) = APP_ADDR;         /* 向量表跟着应用走 (前面是 bootloader) */
     hw_init();
     hw_wdt_start();
 

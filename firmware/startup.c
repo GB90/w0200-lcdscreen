@@ -10,8 +10,17 @@ static void fault_handler(void)
     for (;;) { }
 }
 
+/*
+ * 向量表后面固定偏移 0x200 处是固件头, bootloader 用它校验固件是否完整。
+ * size 和 crc 由 ..\tools\app_header.py 在编译后填写。
+ */
+typedef struct {
+    void (*v[128])(void);
+    unsigned magic, size, crc;
+} app_vectors_t;
+
 __attribute__((section("RESET"), used))
-void (* const vectors[56])(void) = {
+const app_vectors_t vectors = { {
     (void (*)(void))&Image$$ARM_LIB_STACKHEAP$$ZI$$Limit,
     __main,
     fault_handler,      /* NMI */
@@ -35,4 +44,4 @@ void (* const vectors[56])(void) = {
     fault_handler, fault_handler, fault_handler, fault_handler, fault_handler,
     fault_handler, fault_handler, fault_handler, fault_handler,
     USART3_IRQHandler,  /* IRQ 39 */
-};
+}, 0x31505041u /* "APP1" */, 0, 0 };

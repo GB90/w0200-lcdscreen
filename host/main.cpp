@@ -28,9 +28,11 @@ using std::max;
 #pragma comment(lib, "advapi32.lib")
 #pragma comment(lib, "shell32.lib")
 #pragma comment(lib, "gdiplus.lib")
+#pragma comment(lib, "ole32.lib")
 #pragma comment(linker, "/manifestdependency:\"type='win32' name='Microsoft.Windows.Common-Controls' version='6.0.0.0' processorArchitecture='*' publicKeyToken='6595b64144ccf1df' language='*'\"")
 
 static const int IMG_BOOT = 0, IMG_CUSTOM = 1;      // 与 make_resources.py 一致
+static const int PAGE_CUSTOM = 16, PAGE_POPUP = 23;
 
 // ------------------------------------------------------------------ 演示页
 
@@ -53,18 +55,28 @@ static const Demo demos[] = {
     { L"实时曲线", L"每写一次变量加一个点, 两条曲线。\r\n变量 0x1E00 / 0x1E01" },
     { L"表格", L"换行分行, 竖线分列, 第一行是表头。\r\n变量 0x1F00 = 高亮行, 0x1F01 起是内容" },
     { L"自定义图片", L"用“下载图片到自定义页”把电脑上的图片放到这一页。" },
+    { L"绘图", L"迪文基本图形指令: 点、折线、框、填充、圆、椭圆、频谱线、异或。\r\n变量 0x2100, 0xFF00 结束" },
+    { L"二维码", L"变量里的字符串生成二维码 (版本 1~10)。\r\n变量 0x2200" },
+    { L"弹窗", L"把资源包里的弹窗页叠加显示, 到时间自动关。\r\n写 0x0E05 = 页号, 时间 (单位 0.1 秒)" },
+    { L"动态属性", L"描述指针: 运行时改控件的位置和颜色, 移出屏幕即隐藏。\r\nSP 0x2400 / 0x2410 / 0x2420" },
+    { L"透明图标/JPEG", L"PNG 透明通道叠在背景上; JPG 不解压直接存进屏里。\r\n变量 0x2500~0x2502" },
+    { L"文字编码", L"变量区文字可用 GBK、UNICODE、UTF-8。\r\n写 0x0E06 = 0 / 1 / 2" },
 };
 static const int NDEMO = sizeof(demos) / sizeof(demos[0]);
+static const int NPAGES = NDEMO + 1;                 // 最后还有一页弹窗
 
 // 按页面写演示数据。动画、指示灯、滚动文字重复写会从头开始, 所以只在值变化时写。
 class Feeder {
 public:
-    Feeder() : m_page(-1), m_t(0) {}
+    Feeder() : m_page(-1), m_t(0), m_enc(0) {}
     void start(int page) { m_page = page; m_t = 0; m_last.clear(); }
     bool step(Screen &s);
 
 private:
-    int m_page, m_t;
+    int m_page, m_t, m_enc;
+
+    bool encodingDemo(Screen &s, WORD base, int t);
+    bool graphDemo(Screen &s, WORD base, int t);
     std::map<WORD, WORD> m_last;
 
     bool put(Screen &s, WORD addr, int v)
@@ -87,6 +99,12 @@ bool Feeder::step(Screen &s)
         return int(lo + (hi - lo) * (0.5 + 0.5 * sin(t / period + phase)));
     };
     bool ok = true;
+
+    if (m_enc && p != 22) {                         // 离开编码演示页, 恢复 GBK
+        if (!s.writeWords(0x0E06, std::vector<WORD>(1, 0)))
+            return false;
+        m_enc = 0;
+    }
 
     switch (p) {
     case 1: {
@@ -157,14 +175,112 @@ bool Feeder::step(Screen &s)
             ok = s.writeText(base + 1, L"设备|状态|读数\n1号水泵|运行|3.2 A\n2号水泵|待机|0.0 A\n风机|运行|1.8 A\n阀门A|开启|100 %\n加热器|故障|--");
         ok = ok && put(s, base, (t / 4) % 5 + 1);
         break;
+    case 17:
+        if (t % 4 == 0)
+            ok = graphDemo(s, base, t / 4);
+        break;
+    case 18:
+        if (t % 20 == 0) {
+            SYSTEMTIME st;
+            GetLocalTime(&st);
+            wchar_t url[96];
+            swprintf_s(url, L"https://example.com/d?id=1001&t=%02d%02d%02d", st.wHour, st.wMinute, st.wSecond);
+            ok = s.writeText(base, url);
+        }
+        break;
+    case 19:
+        ok = put(s, base, t) && put(s, base + 1, (t * 4) % 101);
+        if (ok && t % 24 == 6) {                    // 约 6 秒一次
+            WORD pop = WORD(0x1000 + PAGE_POPUP * 0x100);
+            wchar_t msg[48];
+            swprintf_s(msg, L"第 %d 次报警", t / 24 + 1);
+            std::vector<WORD> w;
+            w.push_back(PAGE_POPUP); w.push_back(30);
+            ok = s.writeText(pop, L"提示") && s.writeText(pop + 0x20, msg) && s.writeWords(0x0E05, w);
+        }
+        break;
+    case 20: {
+        static const WORD col[] = { 0xFFE0, 0x07E0, 0x07FF, 0xF81F, 0xF800 };
+        std::vector<WORD> pos;
+        pos.push_back(WORD(10 + (t * 8) % 120)); pos.push_back(50);
+        pos.push_back(col[(t / 5) % 5]);
+        if (t == 0)
+            ok = s.writeText(base + 0x42, L"可移动的文本") && s.writeWords(base + 0x60, std::vector<WORD>(1, 0x04FF));
+        ok = ok && s.writeWords(base + 0x40, std::vector<WORD>(1, WORD(t))) && s.writeWords(base + 0x01, pos);
+        ok = ok && put(s, base + 0x13, col[(t / 4 + 2) % 5]);              // 文本变色
+        ok = ok && put(s, base + 0x21, (t / 6) % 2 ? 2000 : 20 + (t / 12) % 4 * 40);    // 色块隐藏 / 换位置
+        break;
+    }
+    case 21:
+        for (int i = 0; i < 3 && ok; i++)
+            ok = put(s, WORD(base + i), (t / 4 + i) % 3);
+        break;
+    case 22:
+        if (t % 12 == 0)
+            ok = encodingDemo(s, base, (t / 12) % 3);
+        break;
     }
     return ok;
+}
+
+// 按指定编码写字符串 (0 GBK, 1 UNICODE 大端, 2 UTF-8)
+static bool writeEncoded(Screen &s, WORD addr, const std::wstring &text, int enc)
+{
+    Bytes d;
+    if (enc == 1) {
+        for (size_t i = 0; i < text.size(); i++) {
+            d.push_back(BYTE(text[i] >> 8));
+            d.push_back(BYTE(text[i]));
+        }
+    } else {
+        UINT cp = enc == 2 ? CP_UTF8 : 936;
+        char buf[256];
+        int n = WideCharToMultiByte(cp, 0, text.c_str(), (int)text.size(), buf, sizeof(buf), NULL, NULL);
+        d.assign(buf, buf + n);
+    }
+    d.push_back(0xFF); d.push_back(0xFF);
+    if (d.size() & 1)
+        d.push_back(0xFF);
+    return s.writeVP(addr, d);
+}
+
+bool Feeder::encodingDemo(Screen &s, WORD base, int enc)
+{
+    static const wchar_t *names[] = { L"当前编码 GBK", L"当前编码 UNICODE", L"当前编码 UTF-8" };
+    if (!s.writeWords(0x0E06, std::vector<WORD>(1, WORD(enc))))
+        return false;
+    m_enc = enc;
+    return writeEncoded(s, base, names[enc], enc) && writeEncoded(s, base + 0x20, L"温度 25℃ 湿度 60%", enc) &&
+           writeEncoded(s, base + 0x60, L"二级汉字: 鑫淼焱 ★①", enc);
+}
+
+// 一帧迪文绘图指令 (110 字左右, 一次写完); 坐标是屏幕坐标
+bool Feeder::graphDemo(Screen &s, WORD base, int k)
+{
+    std::vector<WORD> w;
+    auto add = [&w](std::initializer_list<int> v) { for (int x : v) w.push_back(WORD(x)); };
+
+    add({ 0x0004, 1, 14, 44, 76, 84, 0x001F });                 // 填充框
+    add({ 0x0003, 1, 10, 40, 80, 88, 0xFFFF });                 // 框
+    add({ 0x0005, 2, 115, 64, 22, 0xF800, 115, 64, 12 + k % 8, 0xFFE0 });   // 圆
+    add({ 0x0011, 1, 190, 64, 40, 20, 0x07E0 });                // 椭圆
+    add({ 0x0002, 16, 0x07FF });                                // 折线
+    for (int i = 0; i <= 16; i++)
+        add({ 12 + i * 13, int(125 + 24 * sin((i + k) * 0.7)) });
+    add({ 0x0009, 10, 0xFD20 });                                // 频谱竖线
+    for (int i = 0; i < 10; i++)
+        add({ 20 + i * 14, 196, int(196 - 10 - 20 * fabs(sin(i * 0.9 + k * 0.6))) });
+    add({ 0x000D, 1, 160 + (k % 5) * 10, 165, 200 + (k % 5) * 10, 195, 0xFFFF });   // 异或框
+    add({ 0xFF00 });
+    return s.writeWords(base, w);
 }
 
 // ------------------------------------------------------------------ 图片转换
 
 // 读图片文件, 缩放到 w x h 的 RGB565; keep = 保持比例 (空白处填黑)
-static bool loadPicture(const std::wstring &path, int w, int h, bool keep, std::vector<WORD> &out)
+static bool encodeJpeg(Gdiplus::Bitmap &bmp, Bytes &out);
+static bool loadPicture(const std::wstring &path, int w, int h, bool keep, std::vector<WORD> &out,
+                        Bytes *jpeg = NULL)
 {
     Gdiplus::Bitmap src(path.c_str());
     if (src.GetLastStatus() != Gdiplus::Ok || !src.GetWidth() || !src.GetHeight())
@@ -196,7 +312,47 @@ static bool loadPicture(const std::wstring &path, int w, int h, bool keep, std::
         }
     }
     dst.UnlockBits(&bd);
+    if (jpeg && !encodeJpeg(dst, *jpeg))
+        jpeg->clear();
     return true;
+}
+
+static bool isJpegName(const std::wstring &path)
+{
+    size_t dot = path.find_last_of(L'.');
+    if (dot == std::wstring::npos)
+        return false;
+    const wchar_t *ext = path.c_str() + dot;
+    return _wcsicmp(ext, L".jpg") == 0 || _wcsicmp(ext, L".jpeg") == 0;
+}
+
+// GDI+ 存成基线 JPEG (质量 90)
+static bool encodeJpeg(Gdiplus::Bitmap &bmp, Bytes &out)
+{
+    static const CLSID jpegClsid = { 0x557cf401, 0x1a04, 0x11d3, { 0x9a, 0x73, 0x00, 0x00, 0xf8, 0x1e, 0xf3, 0x2e } };
+    IStream *st = NULL;
+    if (CreateStreamOnHGlobal(NULL, TRUE, &st) != S_OK)
+        return false;
+    ULONG quality = 90;
+    Gdiplus::EncoderParameters ep;
+    ep.Count = 1;
+    ep.Parameter[0].Guid = Gdiplus::EncoderQuality;
+    ep.Parameter[0].Type = Gdiplus::EncoderParameterValueTypeLong;
+    ep.Parameter[0].NumberOfValues = 1;
+    ep.Parameter[0].Value = &quality;
+    bool ok = bmp.Save(st, &jpegClsid, &ep) == Gdiplus::Ok;
+    if (ok) {
+        STATSTG info;
+        LARGE_INTEGER zero = {0};
+        ULONG got = 0;
+        ok = st->Stat(&info, STATFLAG_NONAME) == S_OK && st->Seek(zero, STREAM_SEEK_SET, NULL) == S_OK;
+        if (ok) {
+            out.resize((size_t)info.cbSize.QuadPart);
+            ok = st->Read(out.data(), (ULONG)out.size(), &got) == S_OK && got == out.size();
+        }
+    }
+    st->Release();
+    return ok;
 }
 
 static std::wstring exeDir()
@@ -244,6 +400,98 @@ static std::vector<std::wstring> listPorts()
     return out;
 }
 
+// ------------------------------------------------------------------ 抓屏
+
+static bool savePng(const std::wstring &path, int w, int h, const std::vector<WORD> &px)
+{
+    static const CLSID png = { 0x557cf406, 0x1a04, 0x11d3, { 0x9a, 0x73, 0x00, 0x00, 0xf8, 0x1e, 0xf3, 0x2e } };
+    Gdiplus::Bitmap bmp(w, h, PixelFormat32bppARGB);
+    for (int y = 0; y < h; y++)
+        for (int x = 0; x < w; x++) {
+            WORD c = px[size_t(y) * w + x];
+            bmp.SetPixel(x, y, Gdiplus::Color(255, (c >> 8) & 0xF8, (c >> 3) & 0xFC, (c << 3) & 0xF8));
+        }
+    return bmp.Save(path.c_str(), &png) == Gdiplus::Ok;
+}
+
+// 命令行: lcdtool /shot COM14 目录 页号...   (按演示页送数据后把屏上画面存成 PNG)
+static int runShot(const std::wstring &port, const std::wstring &dir, int count, wchar_t **pages)
+{
+    Screen s;
+    if (!s.connect(port) || !s.setBaud(921600))
+        return 2;
+    s.writeWords(0x0E06, std::vector<WORD>(1, 0));
+    bool portrait = screenPortrait(s);
+    int w = portrait ? 240 : 320, h = portrait ? 320 : 240, rc = 0;
+    Feeder fd;
+    for (int i = 0; i < count; i++) {
+        int p = _wtoi(pages[i]);
+        std::vector<WORD> px;
+        bool ok = s.setPage(p);
+        fd.start(p);
+        for (int k = 0; k < 9 && ok && p < NDEMO; k++) {
+            ok = fd.step(s);
+            Sleep(120);
+        }
+        Sleep(300);
+        wchar_t name[32];
+        swprintf_s(name, L"\\p%02d.png", p);
+        if (!ok || !s.readScreen(w, h, px) || !savePng(dir + name, w, h, px))
+            rc = 1;
+    }
+    s.setBaud(115200);
+    return rc;
+}
+
+// ------------------------------------------------------------------ 固件升级
+
+static bool readFile(const std::wstring &path, Bytes &out)
+{
+    HANDLE h = CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, 0, NULL);
+    if (h == INVALID_HANDLE_VALUE)
+        return false;
+    DWORD size = GetFileSize(h, NULL), n = 0;
+    bool ok = size && size <= 0x40000;
+    if (ok) {
+        out.resize(size);
+        ok = ReadFile(h, out.data(), size, &n, NULL) && n == size;
+    }
+    CloseHandle(h);
+    return ok;
+}
+
+// 命令行: lcdtool /fw COM14 screen.bin 报告.txt   (连不上应用时自动进恢复模式)
+static int runFirmware(const std::wstring &port, const std::wstring &path, const std::wstring &report)
+{
+    FILE *f = NULL;
+    if (_wfopen_s(&f, report.c_str(), L"w, ccs=UTF-8") || !f)
+        return 2;
+    Screen s;
+    Bytes fw;
+    bool ok = false;
+    if (!readFile(path, fw)) {
+        fwprintf(f, L"读不到 %s\n", path.c_str());
+    } else {
+        bool recover = !s.connect(port);
+        fwprintf(f, L"%s\n", recover ? L"应用没有应答, 进入恢复模式 (请给屏上电)" : L"已连接, 通知应用进入升级");
+        fflush(f);
+        DWORD t0 = GetTickCount();
+        ok = s.firmwareUpgrade(port, fw, recover, nullptr);
+        if (ok)
+            fwprintf(f, L"通过  固件发送 %u 字节, %u 秒\n", unsigned(fw.size()), unsigned((GetTickCount() - t0) / 1000));
+        else
+            fwprintf(f, L"失败  %s\n", s.error().c_str());
+        DeviceInfo d;
+        if (ok) {
+            ok = s.connect(port) && s.info(d);
+            fwprintf(f, L"%s  重启后固件 %d.%02d, 资源%s\n", ok ? L"通过" : L"失败", ok ? d.fwVersion >> 8 : 0,
+                     ok ? d.fwVersion & 0xFF : 0, ok && (d.flags & 4) ? L"正常" : L"无效");
+        }
+    }
+    fclose(f);
+    return ok ? 0 : 1;
+}
+
 // ------------------------------------------------------------------ 命令行自测
 
 static int runTest(const std::wstring &port, const std::wstring &report, const std::wstring &picture)
@@ -276,7 +524,7 @@ static int runTest(const std::wstring &port, const std::wstring &report, const s
     if (check(L"连接", s.connect(port), port) && check(L"载入资源包", pk.load(demoPackagePath()), demoPackagePath()) &&
         upload(L"下载演示资源包")) {
         DeviceInfo d;
-        check(L"页数", s.info(d) && d.pages == NDEMO, std::to_wstring(d.pages));
+        check(L"页数", s.info(d) && d.pages == NPAGES, std::to_wstring(d.pages));
         Feeder fd;
         for (int p = 0; p < NDEMO; p++) {
             bool ok = s.setPage(p);
@@ -294,8 +542,30 @@ static int runTest(const std::wstring &port, const std::wstring &report, const s
             if (check(L"读取图片", loadPicture(picture, 320, 240, true, px), picture)) {
                 pk.replace(IMG_CUSTOM, px);
                 if (upload(L"下载图片到自定义页"))
-                    check(L"显示自定义页", s.setPage(NDEMO - 1), L"");
+                    check(L"显示自定义页", s.setPage(PAGE_CUSTOM), L"");
             }
+        }
+        {                                               // 新功能的读写检查
+            std::vector<WORD> v, one(1, 0);
+            std::vector<WORD> big(1, 0xBEEF);
+            check(L"变量区上限 0xFFFF", s.writeWords(0xFFFF, big) && s.readWords(0xFFFF, 1, v) && v[0] == 0xBEEF, L"");
+            s.setPage(20);
+            std::vector<WORD> sp;
+            check(L"描述指针内容", s.readWords(0x2400, 3, sp) && sp[0] == 0x2440 && sp[2] == 50,           // X 已被演示数据移动过
+                  L"0x2400");
+            s.setPage(19);
+            std::vector<WORD> pop;
+            pop.push_back(PAGE_POPUP); pop.push_back(5);
+            check(L"弹窗打开", s.writeWords(0x0E05, pop), L"");
+            Sleep(900);                                 // 等它自己关
+            one[0] = 0xFFFF;
+            check(L"弹窗关闭", s.writeWords(0x0E05, one) && s.readWords(0x0014, 1, v) && v[0] == 19, L"当前页不变");
+            for (int e = 1; e <= 3; e++) {
+                one[0] = WORD(e % 3);
+                check(L"文字编码", s.writeWords(0x0E06, one) && s.readWords(0x0E06, 1, v) && v[0] == e % 3,
+                      std::to_wstring(e % 3));
+            }
+            check(L"迪文背光读", s.readWords(0x0031, 1, v) && v[0] == 0x5A64, L"0x0031");
         }
         for (int r = 1; r <= 4; r++) {              // 90, 180, 270, 回到 0
             int rot = r & 3;
@@ -325,7 +595,7 @@ static int runTest(const std::wstring &port, const std::wstring &report, const s
 enum {
     ID_PORT = 100, ID_REFRESH, ID_CONNECT, ID_INFO, ID_LIST, ID_DESC, ID_FEED, ID_TOUR, ID_DL_DEMO, ID_DL_FILE,
     ID_DL_CUSTOM, ID_DL_BOOT, ID_KEEP, ID_PROGRESS, ID_VP, ID_VAL, ID_WNUM, ID_WTEXT, ID_READ, ID_LIGHT,
-    ID_RESET, ID_LOG, ID_PREVIEW, ID_ROTATE
+    ID_RESET, ID_LOG, ID_PREVIEW, ID_ROTATE, ID_FIRMWARE
 };
 enum { WM_LOG = WM_APP + 1, WM_PROGRESS_, WM_STATE, WM_PAGE, WM_PREVIEW, WM_ROTATION };
 
@@ -435,6 +705,40 @@ static std::wstring pickFile(const wchar_t *filter, const wchar_t *title)
     return GetOpenFileNameW(&of) ? path : L"";
 }
 
+// 选固件文件并升级。已连接时让应用重启进 bootloader, 未连接时走恢复模式
+static void pickFirmware()
+{
+    std::wstring path = pickFile(L"应用固件 screen.bin\0*.bin\0所有文件\0*.*\0\0", L"选择 screen.bin");
+    if (path.empty())
+        return;
+    std::wstring port = textOf(ID_PORT);
+    bool recover = !g_connected;
+    if (port.empty()) {
+        postLog(L"没有选择串口");
+        return;
+    }
+    g_tour = false;
+    g_demo = -1;
+    runJob([path, port, recover] {
+        Bytes fw;
+        if (!readFile(path, fw) || !isFirmware(fw)) {
+            postLog(L"不是这块屏的应用固件: " + path);
+            return;
+        }
+        g_busy = true;
+        PostMessageW(g_wnd, WM_STATE, 0, 0);
+        postLog(recover ? L"恢复模式: 现在给屏重新上电 (30 秒内)" : L"开始固件升级 …");
+        bool ok = g_screen.firmwareUpgrade(port, fw, recover, [](size_t done, size_t total) {
+            PostMessageW(g_wnd, WM_PROGRESS_, WPARAM(done * 1000 / total), 0);
+        });
+        postLog(ok ? L"固件升级完成, 屏已重启" : L"固件升级失败: " + g_screen.error());
+        if (recover)
+            g_screen.close();
+        g_busy = false;
+        PostMessageW(g_wnd, WM_STATE, 0, 0);
+    });
+}
+
 // 在工作线程里: 下载当前的包
 static void uploadPackage(const Package &pk, const std::wstring &what)
 {
@@ -480,17 +784,18 @@ static void downloadPicture(int index)
             return;
         }
         std::vector<WORD> px;
+        Bytes jpg;
         int w, h;
-        if (!g_pkg.imageSize(index, w, h) || !loadPicture(path, w, h, keep, px)) {
+        if (!g_pkg.imageSize(index, w, h) || !loadPicture(path, w, h, keep, px, isJpegName(path) ? &jpg : NULL)) {
             postLog(L"图片读取失败: " + path);
             return;
         }
-        g_pkg.replace(index, px);
+        g_pkg.replace(index, px, jpg);
         uploadPackage(g_pkg, L"图片");
-        if (!g_screen.setPage(index == IMG_BOOT ? 0 : NDEMO - 1))
+        if (!g_screen.setPage(index == IMG_BOOT ? 0 : PAGE_CUSTOM))
             postLog(g_screen.error());
         else
-            PostMessageW(g_wnd, WM_PAGE, index == IMG_BOOT ? 0 : NDEMO - 1, 0);
+            PostMessageW(g_wnd, WM_PAGE, index == IMG_BOOT ? 0 : PAGE_CUSTOM, 0);
     });
 }
 
@@ -514,13 +819,14 @@ static void doConnect()
             return;
         }
         g_connected = true;
+        g_screen.writeWords(0x0E06, std::vector<WORD>(1, 0));    // 上位机按 GBK 下发文字
         DeviceInfo d;
         wchar_t s[256];
         if (g_screen.info(d)) {
             swprintf_s(s, L"已连接 %s %d  固件 %d.%02d  屏 %06X  Flash %06X  资源%s, %d 页", port.c_str(), g_screen.baud(),
                        d.fwVersion >> 8, d.fwVersion & 0xFF, d.lcdId, d.jedec, (d.flags & 4) ? L"正常" : L"无效", d.pages);
             postLog(s);
-            if (d.pages != NDEMO)
+            if (d.pages != NPAGES)
                 postLog(L"屏上不是控件演示资源包, 看演示前请先点“下载演示资源包”");
         }
         std::vector<WORD> rot;
@@ -587,6 +893,7 @@ static void createControls()
     group(L"下载", 202, 146, 520, 196);
     button(L"下载演示资源包", 214, 170, 150, ID_DL_DEMO);
     button(L"下载资源包文件…", 374, 170, 150, ID_DL_FILE);
+    button(L"固件升级…", 534, 170, 110, ID_FIRMWARE);
     button(L"下载图片到自定义页…", 214, 208, 180, ID_DL_CUSTOM);
     button(L"下载图片为开机画面…", 214, 244, 180, ID_DL_BOOT);
     make(L"BUTTON", L"图片保持比例", BS_AUTOCHECKBOX | WS_TABSTOP, 214, 282, 140, 22, ID_KEEP);
@@ -687,6 +994,7 @@ static void onCommand(int id, int code)
         });
         break;
     }
+    case ID_FIRMWARE: pickFirmware(); break;
     case ID_DL_CUSTOM: downloadPicture(IMG_CUSTOM); break;
     case ID_DL_BOOT: downloadPicture(IMG_BOOT); break;
     case ID_WNUM:
@@ -759,7 +1067,7 @@ static LRESULT CALLBACK wndProc(HWND h, UINT m, WPARAM w, LPARAM l)
     case WM_STATE: {
         SetWindowTextW(item(ID_CONNECT), g_connected ? L"断开" : L"连接");
         static const int ids[] = { ID_CONNECT, ID_DL_DEMO, ID_DL_FILE, ID_DL_CUSTOM, ID_DL_BOOT, ID_LIST, ID_WNUM,
-                                   ID_WTEXT, ID_READ, ID_RESET, ID_INFO, ID_TOUR, ID_ROTATE };
+                                   ID_WTEXT, ID_READ, ID_RESET, ID_INFO, ID_TOUR, ID_ROTATE, ID_FIRMWARE };
         for (size_t i = 0; i < sizeof(ids) / sizeof(ids[0]); i++)
             EnableWindow(item(ids[i]), !g_busy);
         return 0;
@@ -822,6 +1130,16 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int show)
 
     int argc = 0;
     wchar_t **argv = CommandLineToArgvW(GetCommandLineW(), &argc);
+    if (argc >= 5 && wcscmp(argv[1], L"/shot") == 0) {
+        int rc = runShot(argv[2], argv[3], argc - 4, argv + 4);
+        Gdiplus::GdiplusShutdown(token);
+        return rc;
+    }
+    if (argc >= 5 && wcscmp(argv[1], L"/fw") == 0) {
+        int rc = runFirmware(argv[2], argv[3], argv[4]);
+        Gdiplus::GdiplusShutdown(token);
+        return rc;
+    }
     if (argc >= 4 && wcscmp(argv[1], L"/test") == 0) {
         int rc = runTest(argv[2], argv[3], argc > 4 ? argv[4] : L"");
         Gdiplus::GdiplusShutdown(token);

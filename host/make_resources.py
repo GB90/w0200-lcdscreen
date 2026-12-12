@@ -104,6 +104,86 @@ def picture():
     return big.resize((240, 150), Image.LANCZOS)
 
 
+def alpha_icons():
+    """带透明度的圆形图标 (PNG alpha), 直接叠在渐变背景上"""
+    out = []
+    for i, col in enumerate(((40, 190, 90), (235, 165, 20), (225, 55, 55))):
+        big = Image.new("RGBA", (256, 256), (0, 0, 0, 0))
+        d = ImageDraw.Draw(big)
+        d.ellipse([8, 8, 247, 247], fill=col + (255,))
+        d.ellipse([48, 30, 208, 130], fill=(255, 255, 255, 70))     # 半透明高光
+        if i == 0:
+            d.line([(64, 134), (112, 182), (196, 84)], fill=(255, 255, 255, 255), width=28)
+        elif i == 1:
+            d.rectangle([114, 58, 142, 160], fill=(255, 255, 255, 255))
+            d.ellipse([111, 178, 145, 212], fill=(255, 255, 255, 255))
+        else:
+            d.line([(76, 76), (180, 180)], fill=(255, 255, 255, 255), width=30)
+            d.line([(180, 76), (76, 180)], fill=(255, 255, 255, 255), width=30)
+        out.append(save(big.resize((64, 64), Image.LANCZOS), "aicon%d.png" % i))
+    return out
+
+
+def jpeg_picture():
+    im = Image.new("RGB", (200, 120))
+    d = ImageDraw.Draw(im)
+    for x in range(200):
+        for y in range(120):
+            im.putpixel((x, y), (40 + x, 60 + y, 220 - x // 2 - y // 2))
+    for k, col in enumerate(((255, 220, 80), (250, 130, 90), (120, 230, 200))):
+        d.ellipse([20 + 56 * k, 30 + 10 * k, 80 + 56 * k, 90 + 10 * k], fill=col)
+    im.save(os.path.join(RES, "photo.jpg"), "JPEG", quality=85)
+    return "photo.jpg"
+
+
+def more_pages():
+    """第 17 页起: 绘图、二维码、弹窗、动态属性、图片格式、文字编码; 最后是弹窗页。横竖屏通用"""
+    v = lambda p, i=0: 0x1000 + p * 0x100 + i
+    tall = H > W
+    pages = [page(17, "绘图", "主机发画线画框指令", [
+        C("graph", v(17, 0), 8, 36, W - 16, H - 60, words=1024),
+    ])]
+
+    q = 160 if not tall else 200
+    pages.append(page(18, "二维码", "内容由主机写入", [
+        C("qr", v(18, 0), (W - q) // 2, 38, size=q, maxlen=100),
+        C("text", v(18, 0), 8, 38 + q + 4, W - 16, 16, font="f16", align="center", maxlen=100),
+    ]))
+
+    pages.append(page(19, "弹窗", "每 6 秒弹出一次, 3 秒后自动关", [
+        T("后台数据照常刷新", 0, H // 2 - 50, W, 24, "f24", "center"),
+        C("number", v(19, 0), 0, H // 2 - 10, W, 24, font="f24", align="center", color="#FFFF40"),
+        C("bar", v(19, 1), 20, H - 56, W - 40, 16, min=0, max=100, color="#30A0FF", border="#FFFFFF"),
+    ]))
+
+    pages.append(page(20, "动态属性", "改描述指针: 移动 变色 隐藏", [
+        C("number", v(20, 0x40), 20, 50, 100, 24, font="f24", color="#FFFF40", sp=v(20, 0x00)),
+        C("text", v(20, 0x42), 20, 100, 150, 24, font="f24", color="#FFFFFF", maxlen=20, sp=v(20, 0x10)),
+        C("rect", v(20, 0x60), 20, 150, 40, 40, sp=v(20, 0x20)),
+    ]))
+
+    x0 = (W - 3 * 64 - 2 * 20) // 2
+    pages.append(page(21, "透明图标与 JPEG", "PNG 透明 / JPEG 原样存放", [
+        C("icon", v(21, 0), x0, 40, images="aicons"), C("icon", v(21, 1), x0 + 84, 40, images="aicons"),
+        C("icon", v(21, 2), x0 + 168, 40, images="aicons"),
+        C("image", 0, (W - 200) // 2, 110 if not tall else 140, image="photo"),
+    ]))
+
+    pages.append(page(22, "文字编码", "GBK / UNICODE / UTF-8", [
+        C("text", v(22, 0), 0, 60, W, 24, font="f24", color="#60E0A0", align="center", maxlen=32),
+        C("text", v(22, 0x20), 0, 110, W, 24, font="f24", align="center", maxlen=64),
+        C("text", v(22, 0x60), 0, 160, W, 16, font="f16", color="#FFD040", align="center", maxlen=64),
+    ]))
+
+    bx, by = (W - 220) // 2, (H - 110) // 2
+    pages.append({"name": "popup", "popup": True, "controls": [
+        C("panel", 0, bx, by, 220, 110, color="#203050", border="#FFD040", thickness=3),
+        C("text", v(23, 0), bx + 10, by + 16, 200, 24, font="f24", color="#FFD040", align="center", maxlen=32),
+        C("text", v(23, 0x20), bx + 10, by + 62, 200, 24, font="f24", align="center", maxlen=32),
+    ]})
+    return pages
+
+
 def T(text, x, y, w, h, font="f16", align="left", color="#FFFFFF", **kw):
     return dict(type="label", text=text, x=x, y=y, w=w, h=h, font=font, align=align, color=color, **kw)
 
@@ -197,7 +277,7 @@ def build_pages():
         C("table", v(15, 0), 8, 40, 304, 168, font="f16", rows=6, widths=[120, 92, 92]),
     ]))
     pages.append({"name": "custom", "bg": "custom", "controls": []})
-    return pages
+    return pages + more_pages()
 
 
 def build_pages_portrait():
@@ -276,7 +356,7 @@ def build_pages_portrait():
         C("table", v(15, 0), 4, 60, 232, 180, font="f16", rows=6, widths=[96, 68, 68]),
     ]))
     pages.append({"name": "custom", "bg": "custom", "controls": []})
-    return pages
+    return pages + more_pages()
 
 
 def build(portrait):
@@ -289,9 +369,11 @@ def build(portrait):
     images["icons"] = icons()
     images["spin"] = spinner()
     images["picture"] = save(picture(), "picture.png")
+    images["aicons"] = alpha_icons()
+    images["photo"] = jpeg_picture()
     proj = {"version": 100, "gb2312": True, "default_page": 0, "charset": "，。：；！？（）“”、—…%℃✓×",
             "orientation": "portrait" if portrait else "landscape",
-            "fonts": [{"name": "f16", "file": WQY, "size": 16}, {"name": "f24", "file": WQY, "size": 24}],
+            "fonts": [{"name": "f16", "file": WQY, "size": 16, "gb2312": 2}, {"name": "f24", "file": WQY, "size": 24}],
             "images": images, "pages": build_pages_portrait() if portrait else build_pages()}
     data, st = pack.build(proj, RES)
     name = "ctrl%s.res.bin" % sfx

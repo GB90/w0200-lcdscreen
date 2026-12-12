@@ -1,5 +1,6 @@
 r
-loadfile out\screen.hex
+loadbin ..\boot\out\boot.bin 0x08000000
+loadbin out\screen.bin 0x08004000
 r
 g
 exit

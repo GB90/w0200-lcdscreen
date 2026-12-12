@@ -29,7 +29,7 @@ default_page u16, flags u16, reserved u32 ×2。
 
 见 `demo\demo.json`。要点：
 
-- `fonts`: `name`, `file` (ttf 路径), `size`。`gb2312: true` 加入 GB2312 一级汉字 (3755 个)。
+- `fonts`: `name`, `file` (ttf 路径), `size`。`gb2312: true` 加入 GB2312 一级汉字 (3755 个), `2` 加入两级汉字和全角符号, `"gbk"` 整个 GBK; 可写在工程上或单个字体上。
 - `images`: 名称 → 文件路径，或路径列表 (动画帧 / 图标组)。
 - `pages`: `bg` 为图片名，`controls` 为控件数组。控件公共字段 `type`, `vp`, `x`, `y`, `w`, `h`：
   - `text`: `font`, `color`, `bg` (`transparent` 还原页面背景), `align`, `maxlen`
@@ -52,6 +52,16 @@ default_page u16, flags u16, reserved u32 ×2。
 - `table`: `w`, `h`, `font`, `rows` (含表头), `widths` (各列宽, 最多 4 列), `color`, `bg`, `header`, `maxlen`
 
 每页最多 64 个控件。新类型需要固件与资源包一起更新。
+
+## 扩展 (本版固件)
+
+- 头部偏移 44: `off_sp`, 每个控件一个 u16 描述指针地址; 偏移 48: `off_u2g`, u32 个数 + {unicode, gbk} 按 unicode 排序。
+  旧资源包这两处为 0, 仍可使用。
+- 图片格式: 0 原始 RGB565, 1 行程编码, 2 带透明度 (每像素 RGB565 + alpha), 3 基线 JPEG 原文件。
+  有透明像素的 PNG/GIF 自动用 2, `.jpg` 自动用 3。JPEG 做背景时局部刷新要整图解码, 页面上有动态控件时不要用。
+- 控件类型: 16 绘图 (`graph`, `words`), 17 二维码 (`qr`, `size`, `ecc`, `maxlen`), 18 实心框 (`panel`, `color`, `border`, `thickness`)。
+- 页面标志 bit0: 弹窗页 (`"popup": true`)。
+- 控件属性 `sp`: 描述指针地址 (占 12 个字)。
 
 ## 字体授权
 

@@ -37,7 +37,12 @@ public:
     bool info(DeviceInfo &d);
 
     // 下载资源包; progress(已发字节, 总字节)
+    bool readScreen(int w, int h, std::vector<WORD> &px);   // 读回画面 (调试用)
     bool upgrade(const Bytes &image, int fastBaud, const std::function<void(size_t, size_t)> &progress);
+
+    // 固件升级 (Ymodem, 固定 115200)。recover = 应用起不来时: 一直发 "BOOT" 等用户给屏上电
+    bool firmwareUpgrade(const std::wstring &port, const Bytes &fw, bool recover,
+                         const std::function<void(size_t, size_t)> &progress);
 
 private:
     HANDLE m_h;
@@ -48,6 +53,11 @@ private:
     bool setPortBaud(int baud);
     bool request(const Bytes &payload, Bytes &reply, DWORD timeoutMs, int retries = 2);
     bool upCmd(BYTE sub, const Bytes &payload, Bytes &reply, DWORD timeoutMs);
+    int  getByte(DWORD timeoutMs);
+    bool putBytes(const void *p, size_t n);
+    int  waitFor(const char *accept, DWORD timeoutMs);
+    bool sendBlock(BYTE seq, const BYTE *data, size_t len);
+    bool ymodem(const Bytes &fw, const std::function<void(size_t, size_t)> &progress);
     bool upgradeBody(const Bytes &image, const std::function<void(size_t, size_t)> &progress);
 };
 
@@ -58,13 +68,21 @@ public:
     bool loaded() const { return !m_base.empty(); }
     int  imageCount() const;
     bool imageSize(int index, int &w, int &h) const;
-    void replace(int index, const std::vector<WORD> &pixels) { m_repl[index] = pixels; }
+    // jpeg 非空时, 如果比行程编码小就原样存 JPEG
+    void replace(int index, const std::vector<WORD> &pixels, const Bytes &jpeg = Bytes())
+    {
+        m_repl[index] = pixels;
+        m_jpeg[index] = jpeg;
+    }
     bool build(Bytes &out, std::wstring &err) const;
 
 private:
     Bytes m_base;
     std::map<int, std::vector<WORD> > m_repl;
+    std::map<int, Bytes> m_jpeg;
 };
 
 DWORD crc32(const BYTE *p, size_t n);
 std::string toGbk(const std::wstring &s);
+
+bool isFirmware(const Bytes &fw);          // 偏移 0x200 处有固件头

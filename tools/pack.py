@@ -5,6 +5,7 @@
 工程描述见 docs\\resource_format.md 和 demo\\demo.json。
 """
 import argparse
+import io
 import json
 import os
 import struct
@@ -15,7 +16,7 @@ from PIL import Image, ImageDraw, ImageFont
 
 SECTOR = 0x1000
 RES_MAX = 0x3FF000
-MAX_GLYPHS = 4096
+MAX_GLYPHS = 24000
 
 
 def rgb565(r, g, b):
@@ -39,12 +40,21 @@ def num(v):
 # ---------------------------------------------------------------- 图片
 
 def encode_image(path):
-    """返回 (宽, 高, 格式, 数据); 格式 0=原始, 1=行程编码, 取较小者"""
+    """返回 (宽, 高, 格式, 数据)。
+
+    格式: 0=原始, 1=行程编码 (取较小者), 2=带透明度 (有透明像素的 PNG/GIF), 3=JPEG 原样存放
+    """
+    if path.lower().endswith((".jpg", ".jpeg")):
+        return encode_jpeg(path)
     im = Image.open(path)
     if im.mode in ("RGBA", "LA", "P"):
         im = im.convert("RGBA")
-        bg = Image.new("RGBA", im.size, (0, 0, 0, 255))
-        im = Image.alpha_composite(bg, im)
+        if im.getchannel("A").getextrema()[0] < 255:
+            w, h = im.size
+            data = bytearray()
+            for r, g, b, a in im.getdata():
+                data += struct.pack("<HB", rgb565(r, g, b), a)
+            return w, h, 2, bytes(data)
     im = im.convert("RGB")
     w, h = im.size
     px = list(im.getdata())
@@ -61,6 +71,18 @@ def encode_image(path):
     if len(rle) < len(raw):
         return w, h, 1, rle
     return w, h, 0, raw
+
+
+def encode_jpeg(path):
+    """屏上只能解基线 JPEG (灰度或 YCbCr), 其他的重新编码"""
+    im = Image.open(path)
+    w, h = im.size
+    if im.format == "JPEG" and im.mode in ("RGB", "L") and not im.info.get("progressive"):
+        with open(path, "rb") as f:
+            return w, h, 3, f.read()
+    out = io.BytesIO()
+    im.convert("RGB").save(out, "JPEG", quality=90, progressive=False)
+    return w, h, 3, out.getvalue()
 
 
 def encode_row(row):
@@ -94,15 +116,49 @@ def encode_row(row):
 
 # ---------------------------------------------------------------- 字体
 
-def gb2312_chars():
+def gb2312_chars(level=1):
+    """level 1: 一级汉字 3755 个; 2: 两级汉字和全角符号; "gbk": 整个 GBK"""
     chars = []
-    for hi in range(0xB0, 0xD8):            # GB2312 一级汉字 3755 个
-        for lo in range(0xA1, 0xFF):
+    if level == "gbk":
+        his, los = range(0x81, 0xFF), range(0x40, 0xFF)
+    elif level == 2:
+        his, los = list(range(0xA1, 0xAA)) + list(range(0xB0, 0xF8)), range(0xA1, 0xFF)
+    else:
+        his, los = range(0xB0, 0xD8), range(0xA1, 0xFF)
+    for hi in his:
+        for lo in los:
             try:
-                chars.append(bytes([hi, lo]).decode("gb2312"))
+                chars.append(bytes([hi, lo]).decode("gbk"))
             except UnicodeDecodeError:
                 pass
     return chars
+
+
+# 有些字体没有这些符号, 用两个字符拼出来
+FALLBACK = {"\u2103": "\u00b0C", "\u2109": "\u00b0F"}
+
+
+def render_glyph(font, ch, size, half, dx, dy):
+    """渲染成 size x size 的 1 位图。ASCII 只用左半边, 太宽的字母挤窄而不是裁掉"""
+    cell = size // 2 if half else size
+    wide = Image.new("1", (size * 3, size), 0)
+    d = ImageDraw.Draw(wide)
+    d.fontmode = "1"
+    d.text((dx, dy), ch, font=font, fill=1)
+    box = wide.getbbox()
+    if box is None and ch in FALLBACK:
+        d.text((dx, dy), FALLBACK[ch], font=font, fill=1)
+        box = wide.getbbox()
+    im = Image.new("1", (size, size), 0)
+    if box is None or box[2] <= cell:
+        im.paste(wide.crop((0, 0, size, size)), (0, 0))
+    elif box[2] - box[0] < cell:            # 放得下, 只是偏右
+        im.paste(wide.crop((box[0], 0, box[2], size)), (cell - (box[2] - box[0]), 0))
+    else:                                   # 挤窄, 右边留 1 点字距
+        part = wide.crop((box[0], 0, box[2], size)).convert("L")
+        part = part.resize((max(cell - 1, 1), size), Image.BOX)
+        im.paste(part.point(lambda v: 255 if v >= 96 else 0).convert("1"), (0, 0))
+    return im
 
 
 def build_font(spec, extra_chars, use_gb2312):
@@ -111,12 +167,14 @@ def build_font(spec, extra_chars, use_gb2312):
     chars = {chr(c) for c in range(0x20, 0x7F)}
     chars.update(c for c in extra_chars if ord(c) >= 0x80 or c.isprintable())
     if use_gb2312:
-        chars.update(gb2312_chars())
+        chars.update(gb2312_chars(use_gb2312 if use_gb2312 in (2, "gbk") else 1))
     glyphs = {}
     for ch in chars:
         try:
             code = ord(ch) if ord(ch) < 0x80 else int.from_bytes(ch.encode("gbk"), "big")
         except UnicodeEncodeError:
+            continue
+        if code < 0x20 or (code >= 0x80 and code < 0x8140):
             continue
         glyphs[code] = ch
     if len(glyphs) > MAX_GLYPHS:
@@ -126,14 +184,13 @@ def build_font(spec, extra_chars, use_gb2312):
     rowbytes = (size + 7) // 8
     dy = spec.get("dy", 0)
     for code in sorted(glyphs):
-        im = Image.new("1", (size, size), 0)
-        d = ImageDraw.Draw(im)
-        d.fontmode = "1"
-        d.text((spec.get("dx", 0), dy), glyphs[code], font=font, fill=1)
+        im = render_glyph(font, glyphs[code], size, code < 0x80, spec.get("dx", 0), dy)
         bitmaps += im.tobytes()             # 1 位图, 每行按字节补齐, 高位在左
         codes.append(code)
     blob = struct.pack("<%dH" % len(codes), *codes) + bytes(bitmaps)
-    return size, len(codes), blob
+    # 同时返回 unicode -> gbk 对照, 供 UNICODE / UTF-8 编码使用
+    u2g = {ord(glyphs[c]): c for c in codes if c >= 0x80}
+    return size, len(codes), blob, u2g
 
 
 # ---------------------------------------------------------------- 打包
@@ -198,20 +255,27 @@ def build(proj, base_dir):
         pk.add_image(name, src)
 
     extra = collect_text(proj)
+    u2g = {}
     for spec in proj.get("fonts", []):
-        size, n, blob = build_font(dict(spec, file=pk.path(spec["file"])), extra, proj.get("gb2312", False))
+        size, n, blob, table = build_font(dict(spec, file=pk.path(spec["file"])), extra,
+                                       spec.get("gb2312", proj.get("gb2312", False)))
         pk.font_idx[spec["name"]] = len(pk.fonts)
         pk.fonts.append((pk.add_blob(blob), n, size))
+        u2g.update(table)
 
-    pages, ctrls = [], []
+    pages, ctrls, sps = [], [], []
     for page in proj["pages"]:
         bg = pk.img(page["bg"])[0] if page.get("bg") else 0xFFFF
         first = len(ctrls)
         for c in page.get("controls", []):
             ctrls.append(make_ctrl(pk, c))
+            sp = num(c.get("sp", 0))
+            if sp and not 0x1000 <= sp <= 0x10000 - 12:
+                raise SystemExit("描述指针地址要在 0x1000 ~ 0xFFF4: %s" % c.get("sp"))
+            sps.append(sp)
             check_bounds(pk, page, c, ctrls[-1],
                          (240, 320) if proj.get("orientation") == "portrait" else (320, 240))
-        pages.append((bg, first, len(ctrls) - first, 0))
+        pages.append((bg, first, len(ctrls) - first, 1 if page.get("popup") else 0))
 
     ctrl_blob = b"".join(struct.pack("<BBH4H10H", *c) for c in ctrls)
     page_blob = b"".join(struct.pack("<HHHH", *p) for p in pages)
@@ -222,6 +286,12 @@ def build(proj, base_dir):
     off_images = pk.add_blob(img_blob or b"\xff\xff\xff\xff")
     off_fonts = pk.add_blob(font_blob or b"\xff\xff\xff\xff")
 
+    off_sp = pk.add_blob(struct.pack("<%dH" % len(sps), *sps)) if any(sps) else 0
+    off_u2g = 0
+    if u2g:
+        off_u2g = pk.add_blob(struct.pack("<I", len(u2g)) +
+                              b"".join(struct.pack("<HH", k, u2g[k]) for k in sorted(u2g)))
+
     while len(pk.body) % SECTOR:
         pk.body.append(0xFF)
     total = SECTOR + len(pk.body)
@@ -231,7 +301,7 @@ def build(proj, base_dir):
     hdr = struct.pack("<4sHHII HHHH IIII HH II", b"LRES", 1, proj.get("version", 1), total, crc,
                       len(pages), len(ctrls), len(pk.images), len(pk.fonts),
                       off_pages, off_ctrl, off_images, off_fonts,
-                      proj.get("default_page", 0), 0, 0, 0)
+                      proj.get("default_page", 0), 0, off_sp, off_u2g)
     out = hdr + b"\xff" * (SECTOR - len(hdr)) + bytes(pk.body)
     stats = dict(total=total, pages=len(pages), ctrls=len(ctrls), images=len(pk.images),
                  fonts=[(f[1], f[2]) for f in pk.fonts],
@@ -313,6 +383,20 @@ def make_ctrl(pk, c):
         p[4], p[5], p[6] = c.get("maxlen", 240), c.get("rows", 4), cols
         for i, cw in enumerate(widths[:cols - 1]):
             p[7 + i] = cw
+    elif t == "graph":                      # 绘图: 变量区里是迪文基本图形指令
+        code = 16
+        p[0] = c.get("words", 1024)
+    elif t == "qr":
+        code = 17
+        h = w = w or num(c.get("size", 100))
+        p[0], p[1] = color(c.get("color", "#000000")), color(c.get("bg", "#FFFFFF"))
+        p[2] = {"L": 0, "M": 1, "Q": 2, "H": 3}[c.get("ecc", "M")]
+        p[3] = c.get("maxlen", 200)
+    elif t == "panel":
+        code = 18
+        p[0], p[1] = color(c.get("color", "#203050")), color(c.get("border", "#FFFFFF"))
+        p[2] = c.get("thickness", 2)
+        vp = 0
     elif t == "label":                      # 静态文本: 字符串存进资源包, p5/p6 是它的偏移
         code = 8
         data = c["text"].encode("gbk")

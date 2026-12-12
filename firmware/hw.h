@@ -12,7 +12,7 @@
 
 #define REG(a)          (*(volatile uint32_t *)(a))
 
-#define FW_VERSION      0x0100          /* 1.00 */
+#define FW_VERSION      0x0101
 
 #define CPU_HZ          120000000u
 #define APB1_HZ         60000000u
