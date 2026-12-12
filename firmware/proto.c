@@ -291,6 +291,7 @@ static void upgrade(const uint8_t *f, int len)
             g_self.res_err = res_load();
             if (g_self.res_err) { st = 6; break; }
             g_self.flags |= ST_RES_OK;
+            ui_res_loaded();
             g_pending_page = g_default_page;
         }
         break;

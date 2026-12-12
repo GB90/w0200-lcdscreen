@@ -84,6 +84,30 @@ def widgets_page():
     return {"name": "widgets", "bg": "status_bg", "controls": c}
 
 
+def trend_page():
+    """仪表与曲线: 仪表 0x1120, 曲线 0x1121 / 0x1122"""
+    return {"name": "trend", "bg": "status_bg", "controls": [
+        label("仪表与曲线", 0, 6, 320, 28, "f24", align="center"),
+        {"type": "gauge", "vp": "0x1120", "x": 8, "y": 40, "size": 120, "warn": 80},
+        {"type": "number", "vp": "0x1120", "x": 40, "y": 166, "w": 56, "h": 24, "font": "f24",
+         "align": "center", "color": "#FFFF00", "int_digits": 3},
+        label("压力 kPa", 32, 194, 72, 16, "f16", align="center", color="#C0E0FF"),
+        {"type": "chart", "vp": "0x1121", "x": 140, "y": 40, "w": 172, "h": 150, "series": 2, "step": 4},
+        label("温度", 152, 196, 48, 16, "f16", color="#30E060"),
+        label("流量", 232, 196, 48, 16, "f16", color="#FFA020"),
+    ]}
+
+
+def table_page():
+    """表格: 0x1200 = 高亮行, 0x1201 起 = 内容 (行用换行分隔, 列用 |)"""
+    return {"name": "table", "bg": "status_bg", "controls": [
+        label("设备列表", 0, 6, 320, 28, "f24", align="center"),
+        {"type": "table", "vp": "0x1200", "x": 8, "y": 40, "w": 304, "h": 168, "font": "f16",
+         "rows": 6, "widths": [120, 92, 92]},
+        label("高亮行由变量 0x1200 指定", 8, 216, 304, 16, "f16", align="center", color="#C0E0FF"),
+    ]}
+
+
 def main():
     os.makedirs(IMG, exist_ok=True)
     items = {it["file"]: it for it in parse_script()}
@@ -145,6 +169,8 @@ def main():
         ]})
 
     pages.append(widgets_page())
+    pages.append(trend_page())
+    pages.append(table_page())
 
     # 故障页: 每个原有故障动画一页
     err_pages = {}

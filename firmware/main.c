@@ -30,6 +30,7 @@ int main(void)
         g_self.res_err = res_load();
         if (g_self.res_err == RES_OK) {
             g_self.flags |= ST_RES_OK;
+            ui_res_loaded();
             ui_goto(g_default_page);
         } else {
             l3[0] = 'C'; l3[1] = 'O'; l3[2] = 'D'; l3[3] = 'E'; l3[4] = ' ';

@@ -335,7 +335,7 @@ def main():
         elif c == "light":
             s.set_backlight(num(g[0]))
         elif c == "text":
-            s.set_text(num(g[0]), g[1])
+            s.set_text(num(g[0]), g[1].replace("\\n", "\n"))
         elif c == "num":
             s.set_number(num(g[0]), num(g[1]), g[2] if len(g) > 2 else "int16")
         elif c == "read":

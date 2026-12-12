@@ -6,6 +6,10 @@
 
 #define TEXT_MAX        128
 #define BLINK_MS        500
+#define DEG             0.0174532925f
+#define TABLE_MAX       240             /* 表格字符串最大字节数 */
+#define CH_N            8               /* 曲线通道数 (一个变量地址一个通道) */
+#define CH_LEN          320             /* 每个通道保留的点数 */
 
 uint16_t g_vp[VP_WORDS];
 uint16_t g_page;
@@ -15,6 +19,14 @@ static int      npc;
 static uint16_t anim_frame[MAX_PAGE_CTRLS];
 static uint32_t anim_next[MAX_PAGE_CTRLS];
 static uint8_t  anim_shown[MAX_PAGE_CTRLS];
+
+/* 曲线记录按变量地址保存, 不在当前页时也继续记 */
+typedef struct {
+    uint16_t vp, head, count;
+    int16_t  v[CH_LEN];
+} chan_t;
+static chan_t ch[CH_N];
+static int    nch;
 
 static uint16_t vp_word(uint16_t addr)
 {
@@ -289,6 +301,213 @@ static void draw_arc(const ctrl_t *c)
     }
 }
 
+/* ---------------- 画到缓冲区的点和线 ---------------- */
+
+typedef struct {
+    int w, h, y0;               /* 缓冲区宽高, y0 = 缓冲区第一行对应控件内的行号 */
+} canvas_t;
+
+static void dot(const canvas_t *cv, int x, int y, int th, uint16_t color)
+{
+    int i, j;
+
+    for (j = y - (th - 1) / 2; j <= y + th / 2; j++) {
+        int by = j - cv->y0;
+
+        if (by < 0 || by >= cv->h)
+            continue;
+        for (i = x - (th - 1) / 2; i <= x + th / 2; i++)
+            if (i >= 0 && i < cv->w)
+                g_gfx_buf[by * cv->w + i] = color;
+    }
+}
+
+static void line(const canvas_t *cv, int x0, int y0, int x1, int y1, int th, uint16_t color)
+{
+    int dx = x1 > x0 ? x1 - x0 : x0 - x1, sx = x0 < x1 ? 1 : -1;
+    int dy = y1 > y0 ? y0 - y1 : y1 - y0, sy = y0 < y1 ? 1 : -1;
+    int err = dx + dy;
+
+    for (;;) {
+        dot(cv, x0, y0, th, color);
+        if (x0 == x1 && y0 == y1)
+            break;
+        if (2 * err >= dy) { err += dy; x0 += sx; }
+        else               { err += dx; y0 += sy; }
+    }
+}
+
+/*
+ * 指针仪表: p0 最小, p1 最大, p2 指针色, p3 表盘色, p4 刻度色,
+ * p5 起始角 (12 点为 0, 顺时针), p6 总角度, p7 告警起始值, p8 告警色。
+ */
+static void draw_gauge(const ctrl_t *c)
+{
+    int d = c->w, x, y, i;
+    int v = (int16_t)vp_word(c->vp), min = (int16_t)c->p[0], max = (int16_t)c->p[1];
+    int red = (int16_t)c->p[7], sweep = c->p[6] ? c->p[6] : 270;
+    float m = (d - 1) / 2.0f, a, r = d / 2.0f;
+    canvas_t cv;
+
+    if (d < 32 || d * d > GFX_BUF_PIXELS || max <= min)
+        return;
+    cv.w = cv.h = d;
+    cv.y0 = 0;
+    if (v < min) v = min;
+    if (v > max) v = max;
+    gfx_bg_region(cur_bg(), c->x, c->y, d, d, g_gfx_buf);
+    for (y = 0; y < d; y++) {
+        int dy = 2 * y - d + 1;
+
+        for (x = 0; x < d; x++) {
+            int dx = 2 * x - d + 1;
+
+            if (dx * dx + dy * dy <= d * d)
+                g_gfx_buf[y * d + x] = c->p[3];
+        }
+    }
+    for (i = 0; i <= 20; i++) {                 /* 21 根刻度, 每 5 根一根长的 */
+        int val = min + (int)((int32_t)(max - min) * i / 20);
+        float len = (i % 5) ? r - 8 : r - 13;
+        float sa, ca;
+
+        a = (c->p[5] + sweep * i / 20.0f) * DEG;
+        sa = sinf(a); ca = cosf(a);
+        line(&cv, (int)(m + sa * (r - 3)), (int)(m - ca * (r - 3)),
+             (int)(m + sa * len), (int)(m - ca * len),
+             (i % 5) ? 1 : 2, val >= red ? c->p[8] : c->p[4]);
+    }
+    a = (c->p[5] + sweep * (float)(v - min) / (max - min)) * DEG;
+    line(&cv, (int)(m + 0.5f), (int)(m + 0.5f),
+         (int)(m + sinf(a) * (r - 14)), (int)(m - cosf(a) * (r - 14)), 3, c->p[2]);
+    dot(&cv, (int)m, (int)m, 8, c->p[2]);
+    gfx_push(c->x, c->y, d, d, g_gfx_buf);
+}
+
+static chan_t *chan_find(uint16_t vp)
+{
+    int i;
+
+    for (i = 0; i < nch; i++)
+        if (ch[i].vp == vp)
+            return &ch[i];
+    return 0;
+}
+
+/*
+ * 实时曲线: p0 最小, p1 最大, p2 曲线1色, p3 曲线2色, p4 底色, p5 网格色,
+ * p6 曲线条数 (变量 vp, vp+1), p7 每个点的水平像素数。最新的点在最右边。
+ * 控件可能大于缓冲区, 分横条绘制。
+ */
+static void draw_chart(const ctrl_t *c)
+{
+    int w = c->w, h = c->h, top, rows, i, s, x, y;
+    int min = (int16_t)c->p[0], max = (int16_t)c->p[1];
+    int step = c->p[7] ? c->p[7] : 4, ns = c->p[6] > 1 ? 2 : 1;
+    canvas_t cv;
+
+    if (w < 8 || h < 8 || w > LCD_W || max <= min)
+        return;
+    rows = GFX_BUF_PIXELS / w;
+    for (top = 0; top < h; top += rows) {
+        cv.w = w;
+        cv.h = h - top < rows ? h - top : rows;
+        cv.y0 = top;
+        for (i = 0; i < cv.w * cv.h; i++)
+            g_gfx_buf[i] = c->p[4];
+        for (i = 0; i <= 4; i++) {              /* 4 格横线 */
+            y = (h - 1) * i / 4;
+            for (x = 0; x < w; x += 4)
+                dot(&cv, x, y, 1, c->p[5]);
+        }
+        for (s = 0; s < ns; s++) {
+            const chan_t *k = chan_find(c->vp + s);
+            int px = 0, py = 0, n;
+
+            if (!k)
+                continue;
+            for (n = 0; n < k->count && n * step < w; n++) {
+                int v = k->v[(k->head + CH_LEN - 1 - n) % CH_LEN];
+
+                if (v < min) v = min;
+                if (v > max) v = max;
+                x = w - 1 - n * step;
+                y = h - 2 - (int)((int32_t)(v - min) * (h - 3) / (max - min));
+                if (n)
+                    line(&cv, px, py, x, y, 2, c->p[2 + s]);
+                else
+                    dot(&cv, x, y, 2, c->p[2 + s]);
+                px = x;
+                py = y;
+            }
+        }
+        gfx_push(c->x, c->y + top, w, cv.h, g_gfx_buf);
+        hw_wdt_feed();
+    }
+}
+
+/*
+ * 表格: p0 字体, p1 文字色, p2 底色, p3 表头底色和分隔线色, p4 字符串最大字节数,
+ * p5 可见行数 (含表头), p6 列数, p7~p9 第 1~3 列宽度 (最后一列占剩余)。
+ * 变量: vp = 高亮的数据行 (1 起, 0 不高亮); vp+1 起是 GBK 字符串, 行用 0x0A 分隔, 列用 '|' 分隔,
+ * 第一行是表头。
+ */
+static void draw_table(const ctrl_t *c)
+{
+    uint8_t s[TABLE_MAX];
+    int n = 0, max = c->p[4] && c->p[4] < TABLE_MAX ? c->p[4] : TABLE_MAX;
+    int rows = c->p[5] ? c->p[5] : 4, cols = c->p[6] ? c->p[6] : 1;
+    int w = c->w, rh = c->h / rows, pos = 0, r, col, i, fh;
+    int font = c->p[0], sel = vp_word(c->vp);
+
+    if (rh < 8 || w > LCD_W || w * rh > GFX_BUF_PIXELS || cols > 4)
+        return;
+    fh = font < g_n_fonts ? g_fonts[font].h : 0;
+    while (n < max) {
+        uint16_t word = vp_word(c->vp + 1 + n / 2);
+        uint8_t b = (n & 1) ? (uint8_t)word : (uint8_t)(word >> 8);
+
+        if (b == 0 || b == 0xFF)
+            break;
+        s[n++] = b;
+    }
+    for (r = 0; r < rows; r++) {
+        uint16_t bg = r == 0 ? c->p[3] : (r == sel ? 0x2B5D : c->p[2]);
+        int x = 0;
+
+        for (i = 0; i < w * rh; i++)
+            g_gfx_buf[i] = bg;
+        for (col = 0; col < cols; col++) {
+            int cw = col == cols - 1 ? w - x : c->p[7 + col], len = 0, j, y;
+
+            if (x >= w)
+                break;
+            while (pos + len < n && s[pos + len] != '|' && s[pos + len] != '\n')
+                len++;
+            if (col) {                          /* 先铺本格, 盖掉左边超长的文字 */
+                for (y = 0; y < rh; y++) {
+                    for (j = x; j < w; j++)
+                        g_gfx_buf[y * w + j] = bg;
+                    g_gfx_buf[y * w + x] = c->p[3];
+                }
+            }
+            gfx_text_draw(font, s + pos, len, g_gfx_buf, w, rh, x + 6, (rh - fh) / 2, c->p[1]);
+            pos += len;
+            if (pos < n && s[pos] == '|')
+                pos++;
+            x += cw;
+        }
+        while (pos < n && s[pos] != '\n')      /* 多出来的列丢掉 */
+            pos++;
+        if (pos < n)
+            pos++;
+        for (i = 0; i < w; i++)
+            g_gfx_buf[(rh - 1) * w + i] = c->p[3];
+        gfx_push(c->x, c->y + r * rh, w, rh, g_gfx_buf);
+        hw_wdt_feed();
+    }
+}
+
 static void anim_frame_draw(int i)
 {
     const ctrl_t *c = &pc[i];
@@ -314,6 +533,9 @@ static void draw_ctrl(int i)
         break;
     case CT_SWITCH: draw_switch(c); break;
     case CT_ARC:   draw_arc(c); break;
+    case CT_GAUGE: draw_gauge(c); break;
+    case CT_CHART: draw_chart(c); break;
+    case CT_TABLE: draw_table(c); break;
     case CT_SCROLL:
         anim_frame[i] = 0;                  /* 内容变了就从头滚 */
         anim_next[i] = g_ms;
@@ -341,10 +563,38 @@ static int ctrl_words(const ctrl_t *c)
         return ((c->p[4] ? c->p[4] : 64) + 1) / 2;
     if (c->type == CT_NUM && c->p[6] >= 2)
         return 2;
+    if (c->type == CT_CHART)
+        return c->p[6] > 1 ? 2 : 1;
+    if (c->type == CT_TABLE)
+        return 1 + ((c->p[4] && c->p[4] < TABLE_MAX ? c->p[4] : TABLE_MAX) + 1) / 2;
     return 1;
 }
 
 /* ---------------- 对外接口 ---------------- */
+
+void ui_res_loaded(void)
+{
+    uint16_t page;
+    int i, s, n;
+
+    nch = 0;
+    for (page = 0; page < g_n_pages; page++) {
+        n = res_page_ctrls(page, pc);
+        for (i = 0; i < n; i++) {
+            if (pc[i].type != CT_CHART)
+                continue;
+            for (s = 0; s < (pc[i].p[6] > 1 ? 2 : 1); s++) {
+                if (chan_find(pc[i].vp + s) || nch >= CH_N)
+                    continue;
+                ch[nch].vp = pc[i].vp + s;
+                ch[nch].head = ch[nch].count = 0;
+                nch++;
+            }
+        }
+        hw_wdt_feed();
+    }
+    npc = 0;                            /* pc[] 已被覆盖, 等下一次 ui_goto */
+}
 
 void ui_goto(uint16_t page)
 {
@@ -379,6 +629,16 @@ void ui_vp_write(uint16_t addr, const uint8_t *bytes, int nwords)
 
         if (a >= VP_BASE && a < VP_BASE + VP_WORDS)
             g_vp[a - VP_BASE] = (uint16_t)((bytes[i * 2] << 8) | bytes[i * 2 + 1]);
+    }
+    for (i = 0; i < nch; i++) {             /* 写到曲线变量就记一个点 */
+        chan_t *k = &ch[i];
+
+        if (k->vp >= addr && k->vp < addr + nwords) {
+            k->v[k->head] = (int16_t)vp_word(k->vp);
+            k->head = (k->head + 1) % CH_LEN;
+            if (k->count < CH_LEN)
+                k->count++;
+        }
     }
     for (i = 0; i < npc; i++) {
         const ctrl_t *c = &pc[i];

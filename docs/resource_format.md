@@ -45,6 +45,12 @@ default_page u16, flags u16, reserved u32 ×2。
 
 控件类型号: 1 文本, 2 数字, 3 图标, 4 进度条, 5 动画, 6 矩形, 7 图片, 8 静态文本, 9 指示灯, 10 开关,
 11 圆弧, 12 滚动文字。8 号的 p5/p6 是字符串在资源区内的偏移 (低/高 16 位), p4 是字节数。
+13 指针仪表, 14 实时曲线, 15 表格。
+
+- `gauge`: `size` (直径, 不超过 128), `min`, `max`, `color` (指针), `face`, `tick`, `start`, `sweep`, `warn` (告警起始值), `warn_color`
+- `chart`: `w`, `h`, `min`, `max`, `series` (1 或 2), `step` (每点像素), `color`, `color2`, `bg`, `grid`
+- `table`: `w`, `h`, `font`, `rows` (含表头), `widths` (各列宽, 最多 4 列), `color`, `bg`, `header`, `maxlen`
+
 每页最多 64 个控件。新类型需要固件与资源包一起更新。
 
 ## 字体授权

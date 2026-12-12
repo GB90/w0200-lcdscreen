@@ -59,6 +59,9 @@ typedef struct {
 #define CT_SWITCH       10      /* 开关状态: 0 关 非0 开 */
 #define CT_ARC          11      /* 圆弧进度 */
 #define CT_SCROLL       12      /* 横向滚动文字 */
+#define CT_GAUGE        13      /* 指针仪表 */
+#define CT_CHART        14      /* 实时曲线, 每写一次变量加一个点 */
+#define CT_TABLE        15      /* 表格 / 列表, 首字是高亮行号, 之后是字符串 */
 
 /* 加载结果 */
 #define RES_OK          0

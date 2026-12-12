@@ -282,6 +282,36 @@ def make_ctrl(pk, c):
         w, h = pk.images[first][1:3]
     elif t == "rect":
         code = 6
+    elif t == "gauge":
+        code = 13
+        h = w = w or num(c.get("size", 120))
+        if w > 128:
+            raise SystemExit("仪表直径不能超过 128")
+        lo, hi = c.get("min", 0), c.get("max", 100)
+        p[0], p[1] = lo & 0xFFFF, hi & 0xFFFF
+        p[2], p[3] = color(c.get("color", "#FF4030")), color(c.get("face", "#101C30"))
+        p[4] = color(c.get("tick", "#C0C8D8"))
+        p[5], p[6] = c.get("start", 225) % 360, c.get("sweep", 270)
+        p[7], p[8] = c.get("warn", hi + 1) & 0xFFFF, color(c.get("warn_color", "#FF3030"))
+    elif t == "chart":
+        code = 14
+        p[0], p[1] = c.get("min", 0) & 0xFFFF, c.get("max", 100) & 0xFFFF
+        p[2], p[3] = color(c.get("color", "#30E060")), color(c.get("color2", "#FFA020"))
+        p[4], p[5] = color(c.get("bg", "#0A1424")), color(c.get("grid", "#405070"))
+        p[6], p[7] = c.get("series", 1), c.get("step", 4)
+        if p[6] not in (1, 2) or p[7] < 1 or w // p[7] > 320:
+            raise SystemExit("曲线: series 只能是 1 或 2, step 至少 1")
+    elif t == "table":
+        code = 15
+        p[0], p[1], p[2] = font(), color(c.get("color", "#FFFFFF")), color(c.get("bg", "#0E1A2C"))
+        p[3] = color(c.get("header", "#2A3F63"))
+        widths = c.get("widths", [])
+        cols = c.get("cols", len(widths) or 1)
+        if cols > 4 or w * (h // c.get("rows", 4)) > 16384:
+            raise SystemExit("表格: 最多 4 列, 单行面积不能超过 16384 像素")
+        p[4], p[5], p[6] = c.get("maxlen", 240), c.get("rows", 4), cols
+        for i, cw in enumerate(widths[:cols - 1]):
+            p[7 + i] = cw
     elif t == "label":                      # 静态文本: 字符串存进资源包, p5/p6 是它的偏移
         code = 8
         data = c["text"].encode("gbk")
