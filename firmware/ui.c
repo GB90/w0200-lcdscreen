@@ -605,10 +605,23 @@ void ui_goto(uint16_t page)
     g_page = page;
     npc = res_page_ctrls(page, pc);
 
-    if (g_pages[page].bg < g_n_images)
-        gfx_image(&g_images[g_pages[page].bg], 0, 0);
-    else
-        gfx_fill(0, 0, LCD_W, LCD_H, 0);
+    {                                   /* 当前方向放不下的控件不画 */
+        int k = 0;
+
+        for (i = 0; i < npc; i++)
+            if (pc[i].x + pc[i].w <= LCD_W && pc[i].y + pc[i].h <= LCD_H)
+                pc[k++] = pc[i];
+        npc = k;
+    }
+    {
+        uint16_t bg = g_pages[page].bg;
+        int fit = bg < g_n_images && g_images[bg].w <= LCD_W && g_images[bg].h <= LCD_H;
+
+        if (!fit || g_images[bg].w < LCD_W || g_images[bg].h < LCD_H)
+            gfx_fill(0, 0, LCD_W, LCD_H, 0);
+        if (fit)
+            gfx_image(&g_images[bg], 0, 0);
+    }
 
     for (i = 0; i < npc; i++) {
         anim_frame[i] = 0;

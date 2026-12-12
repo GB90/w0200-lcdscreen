@@ -332,6 +332,8 @@ def main():
                 s.get_page(), s.get_backlight()))
         elif c == "page":
             s.set_page(num(g[0]))
+        elif c == "rotate":
+            s.write_words(0x0E04, [num(g[0]) // 90])
         elif c == "light":
             s.set_backlight(num(g[0]))
         elif c == "text":

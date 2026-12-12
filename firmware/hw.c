@@ -215,6 +215,20 @@ static const uint8_t lcd_init_table[] = {
     0x36, 1, 0xA0,                      /* 横屏 320x240 */
 };
 
+int g_lcd_w = 320, g_lcd_h = 240;
+
+void lcd_set_rotation(int r)
+{
+    static const uint8_t madctl[4] = { 0xA0, 0x00, 0x60, 0xC0 };
+
+    g_lcd_w = (r & 1) ? 240 : 320;
+    g_lcd_h = (r & 1) ? 320 : 240;
+    GPIOB_CLR = LCD_CS;
+    lcd_cmd(0x36);
+    lcd_data(madctl[r & 3]);
+    GPIOB_SCR = LCD_CS;
+}
+
 uint32_t lcd_init(void)
 {
     uint32_t i = 0;

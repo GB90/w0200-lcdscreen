@@ -207,7 +207,24 @@ static std::wstring exeDir()
     return s.substr(0, s.find_last_of(L'\\') + 1);
 }
 
-static std::wstring demoPackagePath() { return exeDir() + L"ctrl.res.bin"; }
+// 横屏和竖屏各一个演示包
+static std::wstring demoPackagePath(bool portrait = false)
+{
+    return exeDir() + (portrait ? L"ctrl_p.res.bin" : L"ctrl.res.bin");
+}
+
+static bool packagePortrait(const Package &pk)
+{
+    int w, h;
+    return pk.imageSize(0, w, h) && h > w;
+}
+
+// 屏当前方向是不是竖屏 (90 / 270 度)
+static bool screenPortrait(Screen &s)
+{
+    std::vector<WORD> v;
+    return s.readWords(0x0E04, 1, v) && (v[0] & 1);
+}
 
 static std::vector<std::wstring> listPorts()
 {
@@ -280,6 +297,22 @@ static int runTest(const std::wstring &port, const std::wstring &report, const s
                     check(L"显示自定义页", s.setPage(NDEMO - 1), L"");
             }
         }
+        for (int r = 1; r <= 4; r++) {              // 90, 180, 270, 回到 0
+            int rot = r & 3;
+            std::wstring deg = std::to_wstring(rot * 90) + L" 度";
+            std::vector<WORD> v;
+            check(L"旋转", s.writeWords(0x0E04, std::vector<WORD>(1, WORD(rot))) && s.readWords(0x0E04, 1, v) && v[0] == rot, deg);
+            if (!(pk.load(demoPackagePath((rot & 1) != 0)) && upload((deg + L" 下载对应演示包").c_str())))
+                continue;
+            bool ok = true;
+            for (int p = 0; p < NDEMO && ok; p++) {
+                ok = s.setPage(p);
+                fd.start(p);
+                for (int i = 0; i < 3 && ok; i++)
+                    ok = fd.step(s);
+            }
+            check(L"逐页演示", ok, deg);
+        }
         check(L"设备仍正常", s.info(d) && (d.flags & 4) && s.baud() == 115200, std::to_wstring(s.baud()));
     }
     fwprintf(f, L"失败 %d 项\n", fails);
@@ -292,9 +325,9 @@ static int runTest(const std::wstring &port, const std::wstring &report, const s
 enum {
     ID_PORT = 100, ID_REFRESH, ID_CONNECT, ID_INFO, ID_LIST, ID_DESC, ID_FEED, ID_TOUR, ID_DL_DEMO, ID_DL_FILE,
     ID_DL_CUSTOM, ID_DL_BOOT, ID_KEEP, ID_PROGRESS, ID_VP, ID_VAL, ID_WNUM, ID_WTEXT, ID_READ, ID_LIGHT,
-    ID_RESET, ID_LOG, ID_PREVIEW
+    ID_RESET, ID_LOG, ID_PREVIEW, ID_ROTATE
 };
-enum { WM_LOG = WM_APP + 1, WM_PROGRESS_, WM_STATE, WM_PAGE, WM_PREVIEW };
+enum { WM_LOG = WM_APP + 1, WM_PROGRESS_, WM_STATE, WM_PAGE, WM_PREVIEW, WM_ROTATION };
 
 static HWND g_wnd;
 static HFONT g_font;
@@ -441,12 +474,14 @@ static void downloadPicture(int index)
     g_tour = false;
     g_demo = -1;
     deviceJob([path, index, keep]() {
-        if (!g_pkg.loaded() && !g_pkg.load(demoPackagePath())) {
-            postLog(L"找不到演示资源包 " + demoPackagePath());
+        bool portrait = screenPortrait(g_screen);
+        if ((!g_pkg.loaded() || packagePortrait(g_pkg) != portrait) && !g_pkg.load(demoPackagePath(portrait))) {
+            postLog(L"找不到演示资源包 " + demoPackagePath(portrait));
             return;
         }
         std::vector<WORD> px;
-        if (!loadPicture(path, 320, 240, keep, px)) {
+        int w, h;
+        if (!g_pkg.imageSize(index, w, h) || !loadPicture(path, w, h, keep, px)) {
             postLog(L"图片读取失败: " + path);
             return;
         }
@@ -488,6 +523,9 @@ static void doConnect()
             if (d.pages != NDEMO)
                 postLog(L"屏上不是控件演示资源包, 看演示前请先点“下载演示资源包”");
         }
+        std::vector<WORD> rot;
+        if (g_screen.readWords(0x0E04, 1, rot))
+            PostMessageW(g_wnd, WM_ROTATION, rot[0], 0);
         PostMessageW(g_wnd, WM_STATE, 0, 0);
     });
 }
@@ -523,6 +561,12 @@ static void createControls()
     button(L"连接", 236, 12, 80, ID_CONNECT);
     button(L"设备信息", 324, 12, 90, ID_INFO);
     button(L"复位屏", 422, 12, 80, ID_RESET);
+    make(L"STATIC", L"屏幕方向", 0, 520, 17, 60, 20, 0);
+    make(L"COMBOBOX", L"", CBS_DROPDOWNLIST | WS_TABSTOP, 584, 13, 100, 160, ID_ROTATE);
+    static const wchar_t *rots[] = { L"0°  横屏", L"90°  竖屏", L"180° 横屏", L"270° 竖屏" };
+    for (int i = 0; i < 4; i++)
+        ComboBox_AddString(item(ID_ROTATE), rots[i]);
+    ComboBox_SetCurSel(item(ID_ROTATE), 0);
 
     group(L"控件演示 (点选即切到对应页)", 12, 48, 180, 380);
     make(L"LISTBOX", L"", LBS_NOTIFY | WS_BORDER | WS_VSCROLL | WS_TABSTOP, 22, 70, 160, 290, ID_LIST);
@@ -570,6 +614,20 @@ static void onCommand(int id, int code)
     switch (id) {
     case ID_REFRESH: refreshPorts(); break;
     case ID_CONNECT: doConnect(); break;
+    case ID_ROTATE:
+        if (code == CBN_SELCHANGE) {
+            int rot = ComboBox_GetCurSel(item(ID_ROTATE));
+            deviceJob([rot] {
+                if (!g_screen.writeWords(0x0E04, std::vector<WORD>(1, WORD(rot))) || !g_screen.saveConfig()) {
+                    postLog(g_screen.error());
+                    return;
+                }
+                wchar_t s[128];
+                swprintf_s(s, L"屏幕方向 %d 度, 已保存。横竖屏切换后请点“下载演示资源包”换对应的排版", rot * 90);
+                postLog(s);
+            });
+        }
+        break;
     case ID_INFO:
         deviceJob([] {
             DeviceInfo d;
@@ -607,10 +665,11 @@ static void onCommand(int id, int code)
         g_tour = false;
         g_demo = -1;
         deviceJob([] {
-            if (!g_pkg.load(demoPackagePath()))
-                postLog(L"找不到演示资源包 " + demoPackagePath());
+            bool portrait = screenPortrait(g_screen);
+            if (!g_pkg.load(demoPackagePath(portrait)))
+                postLog(L"找不到演示资源包 " + demoPackagePath(portrait));
             else
-                uploadPackage(g_pkg, L"演示资源包");
+                uploadPackage(g_pkg, portrait ? L"竖屏演示资源包" : L"演示资源包");
         });
         break;
     case ID_DL_FILE: {
@@ -700,11 +759,14 @@ static LRESULT CALLBACK wndProc(HWND h, UINT m, WPARAM w, LPARAM l)
     case WM_STATE: {
         SetWindowTextW(item(ID_CONNECT), g_connected ? L"断开" : L"连接");
         static const int ids[] = { ID_CONNECT, ID_DL_DEMO, ID_DL_FILE, ID_DL_CUSTOM, ID_DL_BOOT, ID_LIST, ID_WNUM,
-                                   ID_WTEXT, ID_READ, ID_RESET, ID_INFO, ID_TOUR };
+                                   ID_WTEXT, ID_READ, ID_RESET, ID_INFO, ID_TOUR, ID_ROTATE };
         for (size_t i = 0; i < sizeof(ids) / sizeof(ids[0]); i++)
             EnableWindow(item(ids[i]), !g_busy);
         return 0;
     }
+    case WM_ROTATION:
+        ComboBox_SetCurSel(item(ID_ROTATE), (int)w);
+        return 0;
     case WM_PAGE:
         ListBox_SetCurSel(item(ID_LIST), (int)w);
         SetWindowTextW(item(ID_DESC), demos[w].desc);

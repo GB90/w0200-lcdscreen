@@ -180,14 +180,14 @@ def collect_text(proj):
     return s
 
 
-def check_bounds(pk, page, c, rec):
+def check_bounds(pk, page, c, rec, screen=(320, 240)):
     """控件 (含图标/动画的每一帧) 不能超出屏幕, 否则屏上会显示错乱"""
     x, y, w, h = rec[3:7]
     if c["type"] in ("icon", "anim"):
         first, count = pk.img(c["images"])
         w = max(pk.images[first + i][1] for i in range(count))
         h = max(pk.images[first + i][2] for i in range(count))
-    if x + w > 320 or y + h > 240:
+    if x + w > screen[0] or y + h > screen[1]:
         raise SystemExit("页面 %s 的 %s 控件超出屏幕: x=%d y=%d w=%d h=%d" % (
             page.get("name", "?"), c["type"], x, y, w, h))
 
@@ -209,7 +209,8 @@ def build(proj, base_dir):
         first = len(ctrls)
         for c in page.get("controls", []):
             ctrls.append(make_ctrl(pk, c))
-            check_bounds(pk, page, c, ctrls[-1])
+            check_bounds(pk, page, c, ctrls[-1],
+                         (240, 320) if proj.get("orientation") == "portrait" else (320, 240))
         pages.append((bg, first, len(ctrls) - first, 0))
 
     ctrl_blob = b"".join(struct.pack("<BBH4H10H", *c) for c in ctrls)

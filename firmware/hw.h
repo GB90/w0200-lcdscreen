@@ -16,8 +16,10 @@
 
 #define CPU_HZ          120000000u
 #define APB1_HZ         60000000u
-#define LCD_W           320
-#define LCD_H           240
+/* 屏幕宽高随旋转方向变化 (lcd_set_rotation) */
+extern int g_lcd_w, g_lcd_h;
+#define LCD_W           g_lcd_w
+#define LCD_H           g_lcd_h
 
 /* SPI Flash 布局 */
 #define FLASH_SIZE      0x01000000u     /* 16MB */
@@ -50,6 +52,7 @@ void     hw_backlight(uint32_t percent);        /* 0~100 */
 
 /* ---- LCD ---- */
 uint32_t lcd_init(void);                        /* 返回 RDDID 读到的 ID */
+void     lcd_set_rotation(int r);               /* 0~3 = 0/90/180/270 度, 之后要整屏重画 */
 void     lcd_window(int x, int y, int w, int h);
 void     lcd_begin_pixels(void);                /* 发 0x2C, 之后连续 lcd_px */
 uint16_t lcd_read_pixel(int x, int y);

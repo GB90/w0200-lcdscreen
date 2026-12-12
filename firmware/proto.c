@@ -38,7 +38,8 @@ typedef struct {
     uint32_t magic;
     uint32_t baud;
     uint16_t flags;
-    uint16_t bright;
+    uint8_t  bright;
+    uint8_t  rotate;                            /* 0~3 = 0/90/180/270 度 */
     uint32_t crc;
 } cfg_t;
 
@@ -50,7 +51,7 @@ static void cfg_load(void)
 
     flash_read(CFG_ADDR, &c, sizeof(c));
     if (c.magic == CFG_MAGIC && c.crc == crc32_update(0, (const uint8_t *)&c, sizeof(c) - 4) &&
-        c.baud >= 1200 && c.baud <= 3000000 && c.bright <= 100) {
+        c.baud >= 1200 && c.baud <= 3000000 && c.bright <= 100 && c.rotate <= 3) {
         cfg = c;
         g_self.flags |= ST_CFG_OK;
     } else {
@@ -58,6 +59,7 @@ static void cfg_load(void)
         cfg.baud = 115200;
         cfg.flags = 0;
         cfg.bright = 100;
+        cfg.rotate = 0;
     }
 }
 
@@ -72,6 +74,7 @@ static int cfg_save(void)
 }
 
 uint16_t proto_brightness(void) { return cfg.bright; }
+int proto_rotation(void) { return cfg.rotate; }
 
 /* ---------------- UART ---------------- */
 
@@ -163,6 +166,7 @@ static void send_ack(uint8_t cmd)
 static uint16_t g_pending_page = 0xFFFF;
 static uint32_t g_pending_baud;
 static uint8_t  g_pending_reset;
+static uint8_t  g_pending_rotate;
 
 static uint16_t sys_word(uint16_t a)
 {
@@ -173,6 +177,7 @@ static uint16_t sys_word(uint16_t a)
     case 0x0E01: return cfg.baud >> 16;
     case 0x0E02: return cfg.baud & 0xFFFF;
     case 0x0E03: return cfg.flags;
+    case 0x0E04: return cfg.rotate;
     case 0x0E10: return g_self.flags;
     case 0x0E11: return g_self.jedec >> 16;
     case 0x0E12: return g_self.jedec & 0xFFFF;
@@ -219,6 +224,12 @@ static void sys_write(uint16_t a, const uint8_t *d, int n)
     case 0x0E03:
         if (n >= 2)
             cfg.flags = (d[0] << 8) | d[1];
+        break;
+    case 0x0E04:                                        /* 屏幕方向 0~3 */
+        if (n >= 2 && d[0] == 0 && d[1] <= 3 && d[1] != cfg.rotate) {
+            cfg.rotate = d[1];
+            g_pending_rotate = 1;
+        }
         break;
     }
 }
@@ -396,6 +407,16 @@ static void proc_frame(const uint8_t *f, int len)
 
 static void after_ack(void)
 {
+    if (g_pending_rotate) {
+        g_pending_rotate = 0;
+        lcd_set_rotation(cfg.rotate);
+        if (g_self.flags & ST_RES_OK) {
+            if (g_pending_page == 0xFFFF)
+                g_pending_page = g_page;
+        } else {
+            ui_error_screen("NO RESOURCE", "UPLOAD RES.BIN VIA UART3", "");
+        }
+    }
     if (g_pending_page != 0xFFFF) {
         uint16_t p = g_pending_page;
 

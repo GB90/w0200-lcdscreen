@@ -138,7 +138,8 @@ void gfx_image_region(const img_t *im, int sx, int sy, int w, int h, uint16_t *d
 
 void gfx_bg_region(uint16_t bg, int x, int y, int w, int h, uint16_t *dst)
 {
-    if (bg < g_n_images && g_images[bg].w >= x + w && g_images[bg].h >= y + h) {
+    if (bg < g_n_images && g_images[bg].w >= x + w && g_images[bg].h >= y + h &&
+        g_images[bg].w <= LCD_W && g_images[bg].h <= LCD_H) {       /* 方向不对的背景不用 */
         gfx_image_region(&g_images[bg], x, y, w, h, dst);
     } else {
         uint32_t n = (uint32_t)w * h, i;

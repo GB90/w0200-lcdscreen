@@ -22,6 +22,7 @@ int main(void)
         g_self.flags |= ST_FLASH_OK;
 
     proto_init();                       /* 读配置, 启动串口 */
+    lcd_set_rotation(proto_rotation());
 
     if (!(g_self.flags & ST_FLASH_OK)) {
         g_self.res_err = 0x100;

@@ -21,5 +21,6 @@ extern selftest_t g_self;
 void proto_init(void);
 void proto_poll(void);
 uint16_t proto_brightness(void);
+int  proto_rotation(void);
 
 #endif
