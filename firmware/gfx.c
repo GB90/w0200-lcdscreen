@@ -1,5 +1,6 @@
 #include "gfx.h"
 #include "font8x16.h"
+#include "cn16.h"
 #include "third_party/tjpgd.h"
 #include <string.h>
 
@@ -360,11 +361,56 @@ void gfx_text_draw(int font, const uint8_t *s, int n, uint16_t *dst, int bw, int
 
 /* ---------------- 内置字体 (错误提示用) ---------------- */
 
+/* 取一个 UTF-8 字符的 Unicode, 并返回它的字节数 */
+static int utf8_next(const char *s, uint16_t *u)
+{
+    uint8_t b = (uint8_t)s[0];
+
+    if (b < 0x80) {
+        *u = b;
+        return 1;
+    }
+    if (b >= 0xE0 && (s[1] & 0xC0) == 0x80 && (s[2] & 0xC0) == 0x80) {
+        *u = (uint16_t)(((b & 0x0F) << 12) | ((s[1] & 0x3F) << 6) | (s[2] & 0x3F));
+        return 3;
+    }
+    *u = '?';
+    return 1;
+}
+
+static void builtin_cn(int x, int y, uint16_t u, int scale, uint16_t fg, uint16_t bg)
+{
+    int i, r, col;
+
+    for (i = 0; i < CN16_N && cn16[i].u != u; i++) { }
+    lcd_window(x, y, 16 * scale, 16 * scale);
+    lcd_begin_pixels();
+    for (r = 0; r < 16 * scale; r++) {
+        for (col = 0; col < 16 * scale; col++) {
+            int on = i < CN16_N && (cn16[i].d[(r / scale) * 2 + (col / scale) / 8] & (0x80 >> ((col / scale) & 7)));
+
+            lcd_px(on ? fg : bg);
+        }
+    }
+    lcd_end();
+}
+
+/* 内置字体: ASCII 8x16, 常用提示汉字 16x16; 字符串用 UTF-8 */
 void gfx_builtin_text(int x, int y, const char *s, int scale, uint16_t fg, uint16_t bg)
 {
-    for (; *s; s++, x += 8 * scale) {
-        int c = (uint8_t)*s, r, col;
+    uint16_t u;
+    int n;
 
+    for (; *s; s += n) {
+        int c, r, col;
+
+        n = utf8_next(s, &u);
+        if (u >= 0x80) {
+            builtin_cn(x, y, u, scale, fg, bg);
+            x += 16 * scale;
+            continue;
+        }
+        c = u;
         if (c < 0x20 || c > 0x7E)
             c = '?';
         lcd_window(x, y, 8 * scale, 16 * scale);
@@ -376,5 +422,6 @@ void gfx_builtin_text(int x, int y, const char *s, int scale, uint16_t fg, uint1
                 lcd_px((bits & (0x80 >> (col / scale))) ? fg : bg);
         }
         lcd_end();
+        x += 8 * scale;
     }
 }

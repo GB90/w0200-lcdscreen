@@ -757,12 +757,14 @@ static void uploadPackage(const Package &pk, const std::wstring &what)
     bool ok = g_screen.upgrade(img, 921600, [](size_t done, size_t total) {
         PostMessageW(g_wnd, WM_PROGRESS_, WPARAM(done * 1000 / total), 0);
     });
+    if (g_screen.fellBack())
+        postLog(L"串口驱动不支持 921600, 已改用当前波特率下载 (会慢一些)");
     if (ok) {
         swprintf_s(msg, L"下载完成, 用时 %u 秒", unsigned((GetTickCount() - t0) / 1000));
         postLog(msg);
         PostMessageW(g_wnd, WM_PROGRESS_, 1000, 0);
     } else {
-        postLog(L"下载失败: " + g_screen.error() + L"  (屏上会显示 NO RESOURCE, 重新下载即可)");
+        postLog(L"下载失败: " + g_screen.error() + L"  (屏上会显示“未找到资源文件”, 重新下载即可)");
     }
     g_busy = false;
     PostMessageW(g_wnd, WM_STATE, 0, 0);

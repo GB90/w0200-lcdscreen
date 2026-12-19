@@ -9,3 +9,8 @@ __pycache__/
 host/bin/
 host/res/
 boot/out/
+demo/quickstart/quickstart.res.bin
+demo/quickstart/bg.png
+Thumbs.db
+demo/default/default.res.bin
+demo/default/logo.png

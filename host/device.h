@@ -15,7 +15,7 @@ struct DeviceInfo {
 
 class Screen {
 public:
-    Screen() : m_h(INVALID_HANDLE_VALUE), m_baud(115200) {}
+    Screen() : m_h(INVALID_HANDLE_VALUE), m_baud(115200), m_fellBack(false) {}
     ~Screen() { close(); }
 
     bool open(const std::wstring &port, int baud);
@@ -23,6 +23,7 @@ public:
     bool isOpen() const { return m_h != INVALID_HANDLE_VALUE; }
     bool connect(const std::wstring &port);             // 依次尝试常用波特率
     int  baud() const { return m_baud; }
+    bool fellBack() const { return m_fellBack; }   // 上次 upgrade 因串口不支持高波特率而改用当前波特率
     const std::wstring &error() const { return m_err; }
 
     bool writeVP(WORD addr, const Bytes &data);
@@ -47,6 +48,7 @@ public:
 private:
     HANDLE m_h;
     int m_baud;
+    bool m_fellBack;
     std::wstring m_err;
     Bytes m_rx;
 

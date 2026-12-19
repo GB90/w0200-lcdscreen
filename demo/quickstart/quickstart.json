@@ -1,0 +1,28 @@
+{
+  "version": 1,
+  "default_page": 0,
+  "charset": "水箱监控温度液位运行正常注意上限超过℃%",
+  "fonts": [
+    { "name": "f24", "file": "../../../../../WenQuanWeiMiHei/WenQuanWeiMiHei-1.ttf", "size": 24, "gb2312": true }
+  ],
+  "images": { "bg": "bg.png" },
+  "pages": [
+    { "name": "main", "bg": "bg", "controls": [
+      { "type": "label",  "text": "水箱监控", "x": 0,   "y": 12,  "w": 320, "h": 24, "font": "f24", "align": "center" },
+      { "type": "label",  "text": "温度",     "x": 24,  "y": 60,  "w": 80,  "h": 24, "font": "f24" },
+      { "type": "number", "vp": "0x1000",     "x": 110, "y": 60,  "w": 100, "h": 24, "font": "f24",
+        "align": "right", "decimals": 1, "color": "#FFFF40", "sp": "0x1100" },
+      { "type": "label",  "text": "℃",        "x": 216, "y": 60,  "w": 40,  "h": 24, "font": "f24" },
+      { "type": "label",  "text": "液位",     "x": 24,  "y": 108, "w": 80,  "h": 24, "font": "f24" },
+      { "type": "bar",    "vp": "0x1001",     "x": 110, "y": 110, "w": 180, "h": 20, "min": 0, "max": 100,
+        "color": "#30A0FF", "border": "#FFFFFF" },
+      { "type": "led",    "vp": "0x1002",     "x": 24,  "y": 156, "size": 24, "color": "#FF3030" },
+      { "type": "text",   "vp": "0x1010",     "x": 60,  "y": 156, "w": 240, "h": 24, "font": "f24", "maxlen": 20 }
+    ] },
+    { "name": "alarm", "popup": true, "controls": [
+      { "type": "panel", "x": 50, "y": 70,  "w": 220, "h": 100, "color": "#402020", "border": "#FF3030", "thickness": 3 },
+      { "type": "label", "text": "注意", "x": 60, "y": 84, "w": 200, "h": 24, "font": "f24", "align": "center", "color": "#FFD040" },
+      { "type": "text",  "vp": "0x1020", "x": 60, "y": 126, "w": 200, "h": 24, "font": "f24", "align": "center", "maxlen": 16 }
+    ] }
+  ]
+}

@@ -9,6 +9,18 @@
 
 #define APP_ADDR        0x08004000u
 
+/* 提示页最后一行: "NO RESOURCE  CODE n", n 是资源错误码 */
+static void res_prompt(char *out, int err)
+{
+    static const char t[] = "NO RESOURCE  CODE ";
+    int i;
+
+    for (i = 0; t[i]; i++)
+        out[i] = t[i];
+    out[i++] = '0' + (err % 10);
+    out[i] = 0;
+}
+
 int main(void)
 {
     char l3[32];
@@ -29,7 +41,7 @@ int main(void)
 
     if (!(g_self.flags & ST_FLASH_OK)) {
         g_self.res_err = 0x100;
-        ui_error_screen("FLASH ERROR", "SPI FLASH NOT FOUND", "CHECK HARDWARE");
+        ui_error_screen("SPI Flash 异常", "未检测到 SPI Flash", "请检查硬件");
     } else {
         g_self.res_err = res_load();
         if (g_self.res_err == RES_OK) {
@@ -37,9 +49,8 @@ int main(void)
             ui_res_loaded();
             ui_goto(g_default_page);
         } else {
-            l3[0] = 'C'; l3[1] = 'O'; l3[2] = 'D'; l3[3] = 'E'; l3[4] = ' ';
-            l3[5] = '0' + g_self.res_err; l3[6] = 0;
-            ui_error_screen("NO RESOURCE", "UPLOAD RES.BIN VIA UART3", l3);
+            res_prompt(l3, g_self.res_err);
+            ui_error_screen("未找到资源文件", "请用一键烧录软件烧录资源文件", l3);
         }
     }
     hw_backlight(proto_brightness());

@@ -334,6 +334,17 @@ bool Screen::upgrade(const Bytes &img, int fastBaud, const std::function<void(si
         return false;
     }
     int old = m_baud;
+    m_fellBack = false;
+    if (fastBaud && fastBaud != old) {
+        // 先只试电脑这一侧: 驱动不支持就别动屏的波特率, 否则两边对不上要重新上电
+        if (!setPortBaud(fastBaud)) {
+            setPortBaud(old);
+            m_fellBack = true;
+            fastBaud = 0;
+        } else {
+            setPortBaud(old);
+        }
+    }
     if (fastBaud && fastBaud != old && !setBaud(fastBaud)) {
         setPortBaud(old);
         return false;

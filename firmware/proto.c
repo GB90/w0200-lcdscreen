@@ -469,7 +469,7 @@ static void after_ack(void)
             if (g_pending_page == 0xFFFF)
                 g_pending_page = g_page;
         } else {
-            ui_error_screen("NO RESOURCE", "UPLOAD RES.BIN VIA UART3", "");
+            ui_error_screen("未找到资源文件", "请用一键烧录软件烧录资源文件", "NO RESOURCE");
         }
     }
     if (g_pending_redraw) {
